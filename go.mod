@@ -1,9 +1,9 @@
-module github.com/runtime-radar/go-plugin
+module github.com/runtime-radar/go-plugin-flatbuf
 
 go 1.25.0
 
 require (
-	github.com/runtime-radar/vtprotobuf v0.7.0
+	github.com/google/flatbuffers v25.2.10+incompatible
 	github.com/stretchr/testify v1.8.4
 	github.com/tetratelabs/wazero v1.11.0
 	google.golang.org/protobuf v1.31.0

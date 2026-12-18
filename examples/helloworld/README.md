@@ -5,14 +5,14 @@ This example shows how to define plugin interfaces, generate Go code and use it.
 A proto file is under `./greeting`.
 
 ```shell
-$ protoc --go-plugin_out=. --go-plugin_opt=paths=source_relative greeting/greet.proto 
+$ protoc --go-plugin-flatbuf_out=. --go-plugin-flatbuf_opt=paths=source_relative greeting/greet.proto
 ```
 
 ## Compile a plugin
-Use TinyGo to compile the plugin to Wasm.
+Use Go to compile the plugin to Wasm.
 
 ```shell
-$ go generate main.go
+$ GOOS=wasip1 GOARCH=wasm go generate main.go
 ```
 
 ## Run

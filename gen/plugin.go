@@ -38,10 +38,17 @@ func genPlugin(g *protogen.GeneratedFile, f *fileInfo, service *serviceInfo) {
 	g.P(fmt.Sprintf(`
 		//go:wasmexport %s_api_version
 		func _%s_api_version() uint64 {
-			return %sPluginAPIVersion
+			return %s | %sPluginAPIVersion
 		}`,
-		toSnakeCase(service.GoName), toSnakeCase(service.GoName), service.GoName,
+		toSnakeCase(service.GoName), toSnakeCase(service.GoName), g.QualifiedGoIdent(wire.Ident("ABI")), service.GoName,
 	))
+
+	// New hosts opt in once per service instance. Older hosts need a full
+	// FlatBuffer even for the zero value.
+	enabled := serviceVar + "EmptyResponses"
+	g.P("var ", enabled, " bool")
+	g.P("//go:wasmexport ", toSnakeCase(service.GoName), "_enable_empty_responses")
+	g.P("func _enable", service.GoName, "EmptyResponses(){", enabled, "=true}")
 
 	// Variable definition
 	g.P("var ", serviceVar, " ", service.GoName)
@@ -58,30 +65,11 @@ func genPlugin(g *protogen.GeneratedFile, f *fileInfo, service *serviceInfo) {
 		g.P("func _", exportedName, "(ptr, size uint32) uint64 {")
 		g.P("b := ", g.QualifiedGoIdent(pluginWasmPackage.Ident("PtrToByte")), "(ptr, size)")
 
-		g.P("req := new(", g.QualifiedGoIdent(method.Input.GoIdent), ")")
-		g.P(`if err := req.UnmarshalVT(b); err != nil {
-						return 0
-					  }`)
-		g.P(fmt.Sprintf(`response, err := %s.%s(%s(), req)`,
-			serviceVar, method.GoName, g.QualifiedGoIdent(contextPackage.Ident("Background"))))
-		g.P(fmt.Sprintf(`if err != nil {
-					ptr, size = %s([]byte(err.Error()))
-					return (uint64(ptr) << uint64(32)) | uint64(size) |
-						// Indicate that this is the error string by setting the 32-th bit, assuming that
-						// no data exceeds 31-bit size (2 GiB).
-						%s
-				}
-
-				b, err = response.MarshalVT()
-				if err != nil {
-					return 0
-				}
-				ptr, size = %s(b)
-				return (uint64(ptr) << uint64(32)) | uint64(size)`,
-			g.QualifiedGoIdent(pluginWasmPackage.Ident("ByteToPtr")),
-			ErrorMaskBit,
-			g.QualifiedGoIdent(pluginWasmPackage.Ident("ByteToPtr"))))
-		g.P("}")
+		g.P("req:=", helper(method.Input, "Read"), "(", wire.Ident("Root"), "(b))")
+		g.P("resp,err:=", serviceVar, ".", method.GoName, "(", contextPackage.Ident("Background"), "(),req)")
+		g.P("if err==nil && ", enabled, " && resp.IsEmptyFB(){return 0}")
+		g.P("var out []byte;var mask uint64;if err!=nil{out=[]byte(err.Error());mask=", ErrorMaskBit, "}else{out=", wire.Ident("Marshal"), "(resp)}")
+		g.P("p,n:=", pluginWasmPackage.Ident("ByteToPtr"), "(out);return uint64(p)<<32|uint64(n)|mask}")
 	}
 }
 
@@ -102,38 +90,14 @@ func genHostFunctions(g *protogen.GeneratedFile, f *fileInfo) {
 
 	for _, method := range f.hostService.Methods {
 		importedName := toSnakeCase(method.GoName)
-		g.P(fmt.Sprintf(`
-		//go:wasmimport %s %s
-		func _%s(ptr uint32, size uint32) uint64
-
-		func (h %s) %s(ctx %s, request *%s) (*%s, error) {
-			buf, err := request.MarshalVT()
-			if err != nil {
-				return nil, err
-			}
-			ptr, size := %s(buf)
-			ptrSize := _%s(ptr, size)
-			%s(ptr)
-
-			ptr = uint32(ptrSize >> 32)
-			size = uint32(ptrSize)
-			buf = %s(ptr, size)
-
-			response := new(%s)
-			if err = response.UnmarshalVT(buf); err != nil {
-				return nil, err
-			}
-			return response, nil
-		}`,
-			f.hostService.Module, importedName, importedName, structName, method.GoName,
-			g.QualifiedGoIdent(contextPackage.Ident("Context")),
-			g.QualifiedGoIdent(method.Input.GoIdent),
-			g.QualifiedGoIdent(method.Output.GoIdent),
-			g.QualifiedGoIdent(pluginWasmPackage.Ident("ByteToPtr")),
-			importedName,
-			g.QualifiedGoIdent(pluginWasmPackage.Ident("Free")),
-			g.QualifiedGoIdent(pluginWasmPackage.Ident("PtrToByte")),
-			g.QualifiedGoIdent(method.Output.GoIdent),
-		))
+		g.P("//go:wasmimport ", f.hostService.Module, " ", importedName)
+		g.P("func _", importedName, "(ptr,size uint32)uint64")
+		g.P("func(h ", structName, ") ", method.GoName, "(ctx ", contextPackage.Ident("Context"), ",request *", method.Input.GoIdent, ")(*", method.Output.GoIdent, ",error){")
+		g.P("ptr,size:=", pluginWasmPackage.Ident("ByteToPtr"), "(", wire.Ident("Marshal"), "(request))")
+		g.P("defer ", pluginWasmPackage.Ident("Free"), "(ptr)")
+		g.P("result:=_", importedName, "(ptr,size);ptr,size=uint32(result>>32),uint32(result)")
+		g.P("defer ", pluginWasmPackage.Ident("Free"), "(ptr)")
+		g.P("if size & ", ErrorMaskBit, "!=0{return nil,", errorsPackage.Ident("New"), "(string(", pluginWasmPackage.Ident("PtrToByte"), "(ptr,size &^ ", ErrorMaskBit, ")))}")
+		g.P("return ", helper(method.Output, "Unmarshal"), "(", pluginWasmPackage.Ident("PtrToByte"), "(ptr,size))}")
 	}
 }

@@ -7,8 +7,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/runtime-radar/go-plugin/tests/fields/proto"
-	"github.com/runtime-radar/go-plugin/types/known/emptypb"
+	"github.com/runtime-radar/go-plugin-flatbuf/tests/fields/proto"
+	"github.com/runtime-radar/go-plugin-flatbuf/types/known/emptypb"
 )
 
 func TestFields(t *testing.T) {

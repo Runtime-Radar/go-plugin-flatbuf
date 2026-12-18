@@ -52,7 +52,7 @@ func ByteToPtr(buf []byte) (uint32, uint32) {
 	if len(buf) == 0 {
 		return 0, 0
 	}
-	ptr := &buf[0]
-	unsafePtr := uintptr(unsafe.Pointer(ptr))
-	return uint32(unsafePtr), uint32(len(buf))
+	ptr := uint32(uintptr(unsafe.Pointer(&buf[0])))
+	allocations[ptr] = buf
+	return ptr, uint32(len(buf))
 }

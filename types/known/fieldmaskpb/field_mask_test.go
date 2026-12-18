@@ -10,7 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"github.com/runtime-radar/go-plugin/types/known/fieldmaskpb"
+	"github.com/runtime-radar/go-plugin-flatbuf/types/known/fieldmaskpb"
 )
 
 func TestAppend(t *testing.T) {

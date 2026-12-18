@@ -1,12 +1,12 @@
-project_name: go-plugin
+project_name: go-plugin-flatbuf
 builds:
   -
-    main: cmd/protoc-gen-go-plugin/main.go
-    binary: protoc-gen-go-plugin
+    main: cmd/protoc-gen-go-plugin-flatbuf/main.go
+    binary: protoc-gen-go-plugin-flatbuf
     ldflags:
       - -s -w
       - "-extldflags '-static'"
-      - -X github.com/runtime-radar/go-plugin/version.Version={{.Version}}
+      - -X github.com/runtime-radar/go-plugin-flatbuf/version.Version={{.Version}}
     env:
       - CGO_ENABLED=0
     goos:
@@ -32,7 +32,7 @@ nfpms:
       - deb
       - rpm
     vendor: "runtime-radar"
-    homepage: "https://github.com/runtime-radar/go-plugin"
+    homepage: "https://github.com/runtime-radar/go-plugin-flatbuf"
     maintainer: "Teppei Fukuda <knqyf263@gmail.com>"
     description: "Go Plugin System over WebAssembly"
     license: "MIT"

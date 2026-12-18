@@ -5,8 +5,7 @@ package gen
 
 import (
 	"errors"
-	"unicode"
-	"unicode/utf8"
+	"fmt"
 
 	"google.golang.org/protobuf/compiler/protogen"
 	"google.golang.org/protobuf/encoding/protowire"
@@ -16,36 +15,12 @@ import (
 type fileInfo struct {
 	*protogen.File
 
-	allEnums       []*enumInfo
+	allEnums       []*protogen.Enum
 	allMessages    []*messageInfo
 	allServices    []*serviceInfo
 	pluginServices []*serviceInfo // For plugin interfaces
 	hostService    *serviceInfo   // For host functions
 
-	allEnumsByPtr         map[*enumInfo]int    // value is index into allEnums
-	allMessagesByPtr      map[*messageInfo]int // value is index into allMessages
-	allMessageFieldsByPtr map[*messageInfo]*structFields
-
-	// needRawDesc specifies whether the generator should emit logic to provide
-	// the legacy raw descriptor in GZIP'd form.
-	// This is updated by enum and message generation logic as necessary,
-	// and checked at the end of file generation.
-	needRawDesc bool
-}
-
-type structFields struct {
-	count      int
-	unexported map[int]string
-}
-
-func (sf *structFields) append(name string) {
-	if r, _ := utf8.DecodeRuneInString(name); !unicode.IsUpper(r) {
-		if sf.unexported == nil {
-			sf.unexported = make(map[int]string)
-		}
-		sf.unexported[sf.count] = name
-	}
-	sf.count++
 }
 
 func (gg *Generator) newFileInfo(file *protogen.File) *fileInfo {
@@ -54,13 +29,11 @@ func (gg *Generator) newFileInfo(file *protogen.File) *fileInfo {
 	// Collect all enums, messages, and services in "flattened ordering".
 	// See filetype.TypeBuilder.
 	initEnumInfos := func(enums []*protogen.Enum) {
-		for _, enum := range enums {
-			f.allEnums = append(f.allEnums, newEnumInfo(f, enum))
-		}
+		f.allEnums = append(f.allEnums, enums...)
 	}
 	initMessageInfos := func(messages []*protogen.Message) {
 		for _, message := range messages {
-			f.allMessages = append(f.allMessages, newMessageInfo(f, message))
+			f.allMessages = append(f.allMessages, newMessageInfo(message))
 		}
 	}
 	initServices := func(services []*protogen.Service) {
@@ -71,6 +44,14 @@ func (gg *Generator) newFileInfo(file *protogen.File) *fileInfo {
 				return
 			}
 
+			if param.Type == ServiceHost || param.Type == ServicePlugin {
+				for _, method := range service.Methods {
+					if method.Desc.IsStreamingClient() || method.Desc.IsStreamingServer() {
+						gg.plugin.Error(fmt.Errorf("%s: plugin methods must be unary", method.Desc.FullName()))
+						return
+					}
+				}
+			}
 			si := newServiceInfo(service, param)
 			switch param.Type {
 			case ServicePlugin:
@@ -99,23 +80,6 @@ func (gg *Generator) newFileInfo(file *protogen.File) *fileInfo {
 		initMessageInfos(m.Messages)
 	})
 
-	// Derive a reverse mapping of enum and message pointers to their index
-	// in allEnums and allMessages.
-	if len(f.allEnums) > 0 {
-		f.allEnumsByPtr = make(map[*enumInfo]int)
-		for i, e := range f.allEnums {
-			f.allEnumsByPtr[e] = i
-		}
-	}
-	if len(f.allMessages) > 0 {
-		f.allMessagesByPtr = make(map[*messageInfo]int)
-		f.allMessageFieldsByPtr = make(map[*messageInfo]*structFields)
-		for i, m := range f.allMessages {
-			f.allMessagesByPtr[m] = i
-			f.allMessageFieldsByPtr[m] = new(structFields)
-		}
-	}
-
 	return f
 }
 
@@ -126,38 +90,14 @@ func walkMessages(messages []*protogen.Message, f func(*protogen.Message)) {
 	}
 }
 
-type enumInfo struct {
-	*protogen.Enum
-
-	genJSONMethod    bool
-	genRawDescMethod bool
-}
-
-func newEnumInfo(f *fileInfo, enum *protogen.Enum) *enumInfo {
-	e := &enumInfo{Enum: enum}
-	e.genJSONMethod = true
-	e.genRawDescMethod = true
-	return e
-}
-
 type messageInfo struct {
 	*protogen.Message
-
-	genRawDescMethod  bool
-	genExtRangeMethod bool
-
 	isTracked bool
-	hasWeak   bool
 }
 
-func newMessageInfo(f *fileInfo, message *protogen.Message) *messageInfo {
+func newMessageInfo(message *protogen.Message) *messageInfo {
 	m := &messageInfo{Message: message}
-	m.genRawDescMethod = true
-	m.genExtRangeMethod = true
 	m.isTracked = isTrackedMessage(m)
-	for _, field := range m.Fields {
-		m.hasWeak = m.hasWeak || field.Desc.IsWeak()
-	}
 	return m
 }
 

@@ -3,10 +3,11 @@ package greeting;
 
 import "google/protobuf/empty.proto";
 
-option go_package = "github.com/runtime-radar/go-plugin/test/fields/proto";
+option go_package = "github.com/runtime-radar/go-plugin-flatbuf/tests/fields/proto";
 
 // go:plugin type=plugin version=1
 service FieldTest {
+  rpc Echo(Payload) returns (Payload) {}
   rpc Test(Request) returns (Response) {}
   rpc TestEmptyInput(google.protobuf.Empty) returns (TestEmptyInputResponse) {}
   rpc TestError(ErrorRequest) returns (Response) {}
@@ -80,4 +81,23 @@ message Response {
 
 message ErrorRequest {
   string errText = 1;
+}
+
+message Payload {
+  optional int32 count = 1;
+  optional string name = 2;
+  optional bytes raw = 3;
+  repeated bytes data = 4;
+  repeated Enum codes = 5;
+  repeated double samples = 6;
+  repeated Payload children = 7;
+  map<int32, string> labels = 8;
+  map<bool, bytes> flags = 9;
+  oneof choice {
+    bool enabled = 10;
+    string text = 11;
+    bytes binary = 12;
+    Payload nested = 13;
+    Enum kind = 14;
+  }
 }

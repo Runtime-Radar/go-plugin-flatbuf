@@ -7,8 +7,8 @@ import (
 	"log"
 	"net/http"
 
-	"github.com/runtime-radar/go-plugin/examples/host-functions/greeting"
-	"github.com/runtime-radar/go-plugin/types/known/emptypb"
+	"github.com/runtime-radar/go-plugin-flatbuf/examples/host-functions/greeting"
+	"github.com/runtime-radar/go-plugin-flatbuf/types/known/emptypb"
 )
 
 func main() {

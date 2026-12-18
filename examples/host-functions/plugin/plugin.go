@@ -5,7 +5,7 @@ package main
 import (
 	"context"
 
-	"github.com/runtime-radar/go-plugin/examples/host-functions/greeting"
+	"github.com/runtime-radar/go-plugin-flatbuf/examples/host-functions/greeting"
 )
 
 // main is required for Go to compile to Wasm.

@@ -4,7 +4,6 @@
 package gen
 
 import (
-	"bytes"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -15,19 +14,15 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	_ "github.com/runtime-radar/vtprotobuf/features/marshal"
-	_ "github.com/runtime-radar/vtprotobuf/features/size"
-	_ "github.com/runtime-radar/vtprotobuf/features/unmarshal"
-	vtgenerator "github.com/runtime-radar/vtprotobuf/generator"
 	"google.golang.org/protobuf/compiler/protogen"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/runtime/protoimpl"
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/pluginpb"
 
-	"github.com/runtime-radar/go-plugin/encoding/tag"
-	"github.com/runtime-radar/go-plugin/genid"
-	"github.com/runtime-radar/go-plugin/version"
+	"github.com/runtime-radar/go-plugin-flatbuf/encoding/tag"
+	"github.com/runtime-radar/go-plugin-flatbuf/genid"
+	"github.com/runtime-radar/go-plugin-flatbuf/version"
 )
 
 // SupportedFeatures reports the set of supported protobuf language features.
@@ -44,14 +39,7 @@ const (
 	unsafePackage  = protogen.GoImportPath("unsafe")
 	osPackage      = protogen.GoImportPath("os")
 	ioPackage      = protogen.GoImportPath("io")
-	fsPackage      = protogen.GoImportPath("io/fs")
-	base64Package  = protogen.GoImportPath("encoding/base64")
 	mathPackage    = protogen.GoImportPath("math")
-	reflectPackage = protogen.GoImportPath("reflect")
-	sortPackage    = protogen.GoImportPath("sort")
-	stringsPackage = protogen.GoImportPath("strings")
-	syncPackage    = protogen.GoImportPath("sync")
-	timePackage    = protogen.GoImportPath("time")
 
 	knownTypesPrefix = "google.golang.org/protobuf/types/known/"
 
@@ -59,164 +47,93 @@ const (
 	ErrorMaskBit = "(1 << 31)"
 )
 
-// Protobuf library dependencies.
-//
-// These are declared as an interface type so that they can be more easily
-// patched to support unique build environments that impose restrictions
-// on the dependencies of generated source code.
-var (
-	protoPackage         goImportPath = protogen.GoImportPath("google.golang.org/protobuf/proto")
-	protoifacePackage    goImportPath = protogen.GoImportPath("google.golang.org/protobuf/runtime/protoiface")
-	protoimplPackage     goImportPath = protogen.GoImportPath("google.golang.org/protobuf/runtime/protoimpl")
-	protojsonPackage     goImportPath = protogen.GoImportPath("google.golang.org/protobuf/encoding/protojson")
-	protoreflectPackage  goImportPath = protogen.GoImportPath("google.golang.org/protobuf/reflect/protoreflect")
-	protoregistryPackage goImportPath = protogen.GoImportPath("google.golang.org/protobuf/reflect/protoregistry")
+const (
+	wazeroPackage     = protogen.GoImportPath("github.com/tetratelabs/wazero")
+	wazeroAPIPackage  = protogen.GoImportPath("github.com/tetratelabs/wazero/api")
+	wazeroWasiPackage = protogen.GoImportPath("github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1")
 
-	wazeroPackage     goImportPath = protogen.GoImportPath("github.com/tetratelabs/wazero")
-	wazeroAPIPackage  goImportPath = protogen.GoImportPath("github.com/tetratelabs/wazero/api")
-	wazeroSysPackage  goImportPath = protogen.GoImportPath("github.com/tetratelabs/wazero/sys")
-	wazeroWasiPackage goImportPath = protogen.GoImportPath("github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1")
-
-	pluginWasmPackage goImportPath = protogen.GoImportPath("github.com/runtime-radar/go-plugin/wasm")
+	pluginWasmPackage = protogen.GoImportPath("github.com/runtime-radar/go-plugin-flatbuf/wasm")
 )
 
-type goImportPath interface {
-	String() string
-	Ident(string) protogen.GoIdent
+func fileVarName(f *protogen.File, suffix string) string {
+	prefix := f.GoDescriptorIdent.GoName
+	_, n := utf8.DecodeRuneInString(prefix)
+	prefix = strings.ToLower(prefix[:n]) + prefix[n:]
+	return prefix + "_" + suffix
 }
 
 type Generator struct {
-	plugin *protogen.Plugin
-	vtgen  *vtgenerator.Generator
-}
-
-type Options struct {
-	DisablePBGen bool
+	plugin         *protogen.Plugin
+	sourcePackage  string
+	sourcePath     protogen.GoImportPath
+	sourceMessages map[*protogen.Message]bool
 }
 
 func NewGenerator(plugin *protogen.Plugin) (*Generator, error) {
 	g := &Generator{plugin: plugin}
-
-	cfg := &vtgenerator.Config{
-		WKTImportRewrite: true,
-		FileEmitter:      g.rewriteVTHeader,
-	}
-	featureNames := []string{"marshal", "unmarshal", "size"}
-
-	vtgen, err := vtgenerator.NewGenerator(plugin, featureNames, cfg)
-	if err != nil {
-		return nil, err
-	}
-	g.vtgen = vtgen
-
 	for _, f := range plugin.Files {
-		if !f.Generate {
-			continue
-		}
-
-		// Replace google known types with custom types so that they can be used in Wasm.
-		walkMessages(f.Messages, func(message *protogen.Message) {
-			for _, field := range message.Fields {
-				replaceImport(field.Message)
+		walkMessages(f.Messages, func(m *protogen.Message) {
+			rewriteKnown(&m.GoIdent)
+			for _, field := range m.Fields {
+				rewriteKnown(&field.GoIdent)
+				if field.Enum != nil {
+					rewriteKnown(&field.Enum.GoIdent)
+					for _, val := range field.Enum.Values {
+						rewriteKnown(&val.GoIdent)
+					}
+				}
 			}
-			replaceImport(message)
+			if !f.Generate {
+				return
+			}
+			for _, field := range m.Fields {
+				if field.Desc.IsWeak() || field.Desc.Kind() == protoreflect.GroupKind {
+					plugin.Error(fmt.Errorf("unsupported FlatBuffers field %s", field.Desc.FullName()))
+				}
+			}
 		})
-		for _, svc := range f.Services {
-			for _, method := range svc.Methods {
-				walkMessages([]*protogen.Message{method.Input, method.Output}, func(message *protogen.Message) {
-					replaceImport(message)
-				})
-			}
-		}
 	}
-
-	// vtproto v0.6.0 only exposes Generate(); call it once after import rewrites.
-	vtgen.Generate()
-
 	return g, nil
 }
 
-// rewriteVTHeader replaces vtproto's auto-generated header with the project's
-// standard header. It renders generateHeader into a throwaway file, then
-// strips bytes up to (but not including) the import block in vtproto's
-// content and concatenates them.
-func (gg *Generator) rewriteVTHeader(file *protogen.File, content []byte) []byte {
-	f := gg.newFileInfo(file)
-
-	headerFile := gg.plugin.NewGeneratedFile(
-		file.GeneratedFilenamePrefix+"_vtproto_header.tmp", file.GoImportPath)
-	gg.generateHeader(headerFile, f)
-	header, err := headerFile.Content()
-	headerFile.Skip()
-	if err != nil {
-		gg.plugin.Error(err)
-		return content
-	}
-
-	bodyIdx := bytes.Index(content, []byte("\nimport "))
-	if bodyIdx < 0 {
-		return content
-	}
-	return append(header, content[bodyIdx+1:]...)
-}
-
-func replaceImport(m *protogen.Message) {
-	if m == nil {
-		return
-	}
-	if strings.HasPrefix(string(m.GoIdent.GoImportPath), knownTypesPrefix) {
-		m.GoIdent.GoImportPath = protogen.GoImportPath(
-			strings.ReplaceAll(string(m.GoIdent.GoImportPath),
-				knownTypesPrefix, "github.com/runtime-radar/go-plugin/types/known/"),
-		)
+func rewriteKnown(id *protogen.GoIdent) {
+	if suffix, ok := strings.CutPrefix(string(id.GoImportPath), knownTypesPrefix); ok {
+		id.GoImportPath = protogen.GoImportPath("github.com/runtime-radar/go-plugin-flatbuf/types/known/" + suffix)
 	}
 }
 
 // GenerateFiles generates the contents of a .pb.go file.
-func (gg *Generator) GenerateFiles(file *protogen.File, opts Options) *protogen.GeneratedFile {
+func (gg *Generator) GenerateFiles(file *protogen.File) {
 	f := gg.newFileInfo(file)
-	gg.generatePBFile(f, opts.DisablePBGen)
+	if f == nil {
+		return
+	}
+	gg.generatePBFile(f)
+	gg.generateFlatFile(f)
 	gg.generateHostFile(f)
 	gg.generatePluginFile(f)
 	gg.generateOptionsFile(f)
-	return nil
 }
 
-func (gg *Generator) generatePBFile(f *fileInfo, disabled bool) {
-	filename := f.GeneratedFilenamePrefix
-	if disabled {
-		filename += "_service"
-	}
-	filename += ".pb.go"
+func (gg *Generator) generatePBFile(f *fileInfo) *protogen.GeneratedFile {
+	filename := f.GeneratedFilenamePrefix + ".pb.go"
 	g := gg.plugin.NewGeneratedFile(filename, f.GoImportPath)
 
 	gg.generateHeader(g, f)
 
-	// Emit a static check that enforces a minimum version of the proto package.
-	if GenerateVersionMarkers {
-		g.P("const (")
-		g.P("// Verify that this generated code is sufficiently up-to-date.")
-		g.P("_ = ", protoimplPackage.Ident("EnforceVersion"), "(", protoimpl.GenVersion, " - ", protoimplPackage.Ident("MinVersion"), ")")
-		g.P("// Verify that runtime/protoimpl is sufficiently up-to-date.")
-		g.P("_ = ", protoimplPackage.Ident("EnforceVersion"), "(", protoimplPackage.Ident("MaxVersion"), " - ", protoimpl.GenVersion, ")")
-		g.P(")")
-		g.P()
+	for i, imps := 0, f.Desc.Imports(); i < imps.Len(); i++ {
+		gg.genImport(g, f, imps.Get(i))
 	}
-
-	if !disabled {
-		for i, imps := 0, f.Desc.Imports(); i < imps.Len(); i++ {
-			gg.genImport(g, f, imps.Get(i))
-		}
-		for _, enum := range f.allEnums {
-			genEnum(g, f, enum)
-		}
-		for _, message := range f.allMessages {
-			genMessage(g, f, message)
-		}
+	for _, enum := range f.allEnums {
+		genEnum(g, f, enum)
+	}
+	for _, message := range f.allMessages {
+		genMessage(g, f, message)
 	}
 	for _, service := range f.allServices {
 		genServiceInterface(g, f, service)
 	}
+	return g
 }
 
 func (gg *Generator) generateHeader(g *protogen.GeneratedFile, f *fileInfo) {
@@ -224,8 +141,6 @@ func (gg *Generator) generateHeader(g *protogen.GeneratedFile, f *fileInfo) {
 	genGeneratedHeader(gg.plugin, g, f)
 	genStandaloneComments(g, f, int32(genid.FileDescriptorProto_Package_field_number))
 
-	// TODO
-	//packageDoc := genPackageKnownComment(f)
 	g.P("package ", f.GoPackageName)
 	g.P()
 }
@@ -245,7 +160,7 @@ func genStandaloneComments(g *protogen.GeneratedFile, f *fileInfo, n int32) {
 }
 
 func genGeneratedHeader(gen *protogen.Plugin, g *protogen.GeneratedFile, f *fileInfo) {
-	g.P("// Code generated by protoc-gen-go-plugin. DO NOT EDIT.")
+	g.P("// Code generated by protoc-gen-go-plugin-flatbuf. DO NOT EDIT.")
 
 	if GenerateVersionMarkers {
 		g.P("// versions:")
@@ -254,8 +169,8 @@ func genGeneratedHeader(gen *protogen.Plugin, g *protogen.GeneratedFile, f *file
 		if v := gen.Request.GetCompilerVersion(); v != nil {
 			protocVersion = fmt.Sprintf("v%v.%v.%v", v.GetMajor(), v.GetMinor(), v.GetPatch())
 		}
-		g.P("// \tprotoc-gen-go-plugin ", protocGenGoVersion)
-		g.P("// \tprotoc               ", protocVersion)
+		g.P("// \tprotoc-gen-go-plugin-flatbuf ", protocGenGoVersion)
+		g.P("// \tprotoc                       ", protocVersion)
 	}
 
 	if f.Proto.GetOptions().GetDeprecated() {
@@ -292,7 +207,7 @@ func (gg *Generator) genImport(g *protogen.GeneratedFile, f *fileInfo, imp proto
 
 	// Generate public imports by generating the imported file, parsing it,
 	// and extracting every symbol that should receive a forwarding declaration.
-	impGen := gg.GenerateFiles(impFile, Options{})
+	impGen := gg.generatePBFile(gg.newFileInfo(impFile))
 	impGen.Skip()
 	b, err := impGen.Content()
 	if err != nil {
@@ -351,7 +266,7 @@ func (gg *Generator) genImport(g *protogen.GeneratedFile, f *fileInfo, imp proto
 	g.P()
 }
 
-func genEnum(g *protogen.GeneratedFile, f *fileInfo, e *enumInfo) {
+func genEnum(g *protogen.GeneratedFile, f *fileInfo, e *protogen.Enum) {
 	// Enum type declaration.
 	g.Annotate(e.GoIdent.GoName, e.Location)
 	leadingComments := appendDeprecationSuffix(e.Comments.Leading,
@@ -406,9 +321,6 @@ func genEnum(g *protogen.GeneratedFile, f *fileInfo, e *enumInfo) {
 }
 
 func genMessage(g *protogen.GeneratedFile, f *fileInfo, m *messageInfo) {
-	if m.Desc.IsMapEntry() {
-		return
-	}
 
 	// Message type declaration.
 	g.Annotate(m.GoIdent.GoName, m.Location)
@@ -421,35 +333,19 @@ func genMessage(g *protogen.GeneratedFile, f *fileInfo, m *messageInfo) {
 	g.P()
 
 	genMessageDefaultDecls(g, f, m)
-	genMessageMethods(g, f, m)
+	genMessageGetterMethods(g, f, m)
 	genMessageOneofWrapperTypes(g, f, m)
 }
 
 func genMessageFields(g *protogen.GeneratedFile, f *fileInfo, m *messageInfo) {
-	sf := f.allMessageFieldsByPtr[m]
-	genMessageInternalFields(g, f, m, sf)
+
+	g.P("flatView *", fb.Ident("Table"))
 	for _, field := range m.Fields {
-		genMessageField(g, f, m, field, sf)
+		genMessageField(g, f, m, field)
 	}
 }
 
-func genMessageInternalFields(g *protogen.GeneratedFile, f *fileInfo, m *messageInfo, sf *structFields) {
-	g.P(genid.State_goname, " ", protoimplPackage.Ident("MessageState"))
-	sf.append(genid.State_goname)
-	g.P(genid.SizeCache_goname, " ", protoimplPackage.Ident("SizeCache"))
-	sf.append(genid.SizeCache_goname)
-	if m.hasWeak {
-		g.P(genid.WeakFields_goname, " ", protoimplPackage.Ident("WeakFields"))
-		sf.append(genid.WeakFields_goname)
-	}
-	g.P(genid.UnknownFields_goname, " ", protoimplPackage.Ident("UnknownFields"))
-	sf.append(genid.UnknownFields_goname)
-	if sf.count > 0 {
-		g.P()
-	}
-}
-
-func genMessageField(g *protogen.GeneratedFile, f *fileInfo, m *messageInfo, field *protogen.Field, sf *structFields) {
+func genMessageField(g *protogen.GeneratedFile, f *fileInfo, m *messageInfo, field *protogen.Field) {
 	if oneof := field.Oneof; oneof != nil && !oneof.Desc.IsSynthetic() {
 		// It would be a bit simpler to iterate over the oneofs below,
 		// but generating the field here keeps the contents of the Go
@@ -478,7 +374,7 @@ func genMessageField(g *protogen.GeneratedFile, f *fileInfo, m *messageInfo, fie
 		leadingComments += protogen.Comments(strings.Join(ss, ""))
 		g.P(leadingComments,
 			oneof.GoName, " ", oneofInterfaceName(oneof), tags)
-		sf.append(oneof.GoName)
+
 		return
 	}
 	goType, pointer := fieldGoType(g, f, field)
@@ -502,16 +398,13 @@ func genMessageField(g *protogen.GeneratedFile, f *fileInfo, m *messageInfo, fie
 	}
 
 	name := field.GoName
-	if field.Desc.IsWeak() {
-		name = genid.WeakFieldPrefix_goname + name
-	}
 	g.Annotate(m.GoIdent.GoName+"."+name, field.Location)
 	leadingComments := appendDeprecationSuffix(field.Comments.Leading,
 		field.Desc.Options().(*descriptorpb.FieldOptions).GetDeprecated())
 	g.P(leadingComments,
 		name, " ", goType, tags,
 		trailingComment(field.Comments.Trailing))
-	sf.append(field.GoName)
+
 }
 
 // genMessageDefaultDecls generates consts and vars holding the default
@@ -572,12 +465,6 @@ func genMessageDefaultDecls(g *protogen.GeneratedFile, f *fileInfo, m *messageIn
 	g.P()
 }
 
-func genMessageMethods(g *protogen.GeneratedFile, f *fileInfo, m *messageInfo) {
-	genMessageReflectMethods(g, f, m)
-	genMessageGetterMethods(g, f, m)
-	genMessageSetterMethods(g, f, m)
-}
-
 func genMessageGetterMethods(g *protogen.GeneratedFile, f *fileInfo, m *messageInfo) {
 	for _, field := range m.Fields {
 		genNoInterfacePragma(g, m.isTracked)
@@ -601,17 +488,6 @@ func genMessageGetterMethods(g *protogen.GeneratedFile, f *fileInfo, m *messageI
 		leadingComments := appendDeprecationSuffix("",
 			field.Desc.Options().(*descriptorpb.FieldOptions).GetDeprecated())
 		switch {
-		case field.Desc.IsWeak():
-			g.P(leadingComments, "func (x *", m.GoIdent, ") Get", field.GoName, "() ", protoPackage.Ident("Message"), "{")
-			g.P("var w ", protoimplPackage.Ident("WeakFields"))
-			g.P("if x != nil {")
-			g.P("w = x.", genid.WeakFields_goname)
-			if m.isTracked {
-				g.P("_ = x.", genid.WeakFieldPrefix_goname+field.GoName)
-			}
-			g.P("}")
-			g.P("return ", protoimplPackage.Ident("X"), ".GetWeak(w, ", field.Desc.Number(), ", ", strconv.Quote(string(field.Message.Desc.FullName())), ")")
-			g.P("}")
 		case field.Oneof != nil && !field.Oneof.Desc.IsSynthetic():
 			g.P(leadingComments, "func (x *", m.GoIdent, ") Get", field.GoName, "() ", goType, " {")
 			g.P("if x, ok := x.Get", field.Oneof.GoName, "().(*", field.GoIdent, "); ok {")
@@ -621,6 +497,9 @@ func genMessageGetterMethods(g *protogen.GeneratedFile, f *fileInfo, m *messageI
 			g.P("}")
 		default:
 			g.P(leadingComments, "func (x *", m.GoIdent, ") Get", field.GoName, "() ", goType, " {")
+			if lazyField(field) {
+				g.P("if x!=nil && x.flatView!=nil {return x.read", field.GoName, "FB(false)}")
+			}
 			if !field.Desc.HasPresence() || defaultValue == "nil" {
 				g.P("if x != nil {")
 			} else {
@@ -639,39 +518,10 @@ func genMessageGetterMethods(g *protogen.GeneratedFile, f *fileInfo, m *messageI
 	}
 }
 
-func genMessageSetterMethods(g *protogen.GeneratedFile, f *fileInfo, m *messageInfo) {
-	for _, field := range m.Fields {
-		if !field.Desc.IsWeak() {
-			continue
-		}
-
-		genNoInterfacePragma(g, m.isTracked)
-
-		g.Annotate(m.GoIdent.GoName+".Set"+field.GoName, field.Location)
-		leadingComments := appendDeprecationSuffix("",
-			field.Desc.Options().(*descriptorpb.FieldOptions).GetDeprecated())
-		g.P(leadingComments, "func (x *", m.GoIdent, ") Set", field.GoName, "(v ", protoPackage.Ident("Message"), ") {")
-		g.P("var w *", protoimplPackage.Ident("WeakFields"))
-		g.P("if x != nil {")
-		g.P("w = &x.", genid.WeakFields_goname)
-		if m.isTracked {
-			g.P("_ = x.", genid.WeakFieldPrefix_goname+field.GoName)
-		}
-		g.P("}")
-		g.P(protoimplPackage.Ident("X"), ".SetWeak(w, ", field.Desc.Number(), ", ", strconv.Quote(string(field.Message.Desc.FullName())), ", v)")
-		g.P("}")
-		g.P()
-	}
-}
-
 // fieldGoType returns the Go type used for a field.
 //
 // If it returns pointer=true, the struct field is a pointer to the type.
 func fieldGoType(g *protogen.GeneratedFile, f *fileInfo, field *protogen.Field) (goType string, pointer bool) {
-	if field.Desc.IsWeak() {
-		return "struct{}", false
-	}
-
 	pointer = field.Desc.HasPresence()
 	switch field.Desc.Kind() {
 	case protoreflect.BoolKind:
@@ -922,8 +772,8 @@ func parseParam(comment string) (Parameter, error) {
 				}
 			case "version":
 				ver, err := strconv.Atoi(value)
-				if err != nil {
-					return Parameter{}, fmt.Errorf("invalid version: %w", err)
+				if err != nil || ver < 1 || uint64(ver) > 0xffffffff {
+					return Parameter{}, fmt.Errorf("invalid service version %q", value)
 				}
 				param.APIVersion = ver
 			case "module":

@@ -10,7 +10,7 @@ import (
 
 	"github.com/tetratelabs/wazero"
 
-	"github.com/runtime-radar/go-plugin/examples/wasi/cat"
+	"github.com/runtime-radar/go-plugin-flatbuf/examples/wasi/cat"
 )
 
 //go:embed testdata/hello.txt

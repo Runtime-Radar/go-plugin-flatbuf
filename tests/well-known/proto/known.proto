@@ -8,7 +8,7 @@ import "google/protobuf/struct.proto";
 import "google/protobuf/timestamp.proto";
 import "google/protobuf/wrappers.proto";
 
-option go_package = "github.com/runtime-radar/go-plugin/test/well-known/proto";
+option go_package = "github.com/runtime-radar/go-plugin-flatbuf/tests/well-known/proto";
 
 // go:plugin type=plugin version=1
 service KnownTypesTest {

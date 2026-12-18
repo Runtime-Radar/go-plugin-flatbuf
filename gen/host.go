@@ -3,6 +3,7 @@ package gen
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"google.golang.org/protobuf/compiler/protogen"
@@ -100,21 +101,16 @@ func (gg *Generator) genHostFunctions(g *protogen.GeneratedFile, f *fileInfo) {
 		g.P("buf, err := ", g.QualifiedGoIdent(pluginWasmPackage.Ident("ReadMemory")), "(m.Memory(), offset, size)")
 		g.P(errorHandling)
 
-		g.P("request := new(", g.QualifiedGoIdent(method.Input.GoIdent), ")")
-		g.P(`err = request.UnmarshalVT(buf)`)
+		g.P("request,err:=", helper(method.Input, "Unmarshal"), "(buf)")
 		g.P(errorHandling)
 
 		g.P("resp, err := h.", method.GoName, "(ctx, request)")
-		g.P(errorHandling)
-
-		g.P("buf, err = resp.MarshalVT()")
-		g.P(errorHandling)
-
+		g.P("var mask uint64;if err!=nil{buf=[]byte(err.Error());mask=", ErrorMaskBit, "}else{buf=", wire.Ident("Marshal"), "(resp)}")
 		g.P("ptr, err := ", g.QualifiedGoIdent(pluginWasmPackage.Ident("WriteMemory")), "(ctx, m, buf)")
 		g.P(errorHandling)
 
 		g.P("ptrLen := (ptr << uint64(32)) | uint64(len(buf))")
-		g.P("stack[0] = ptrLen")
+		g.P("stack[0] = ptrLen | mask")
 		g.P("}")
 	}
 }
@@ -122,6 +118,9 @@ func (gg *Generator) genHostFunctions(g *protogen.GeneratedFile, f *fileInfo) {
 func genHost(g *protogen.GeneratedFile, f *fileInfo, service *serviceInfo) {
 	pluginName := service.GoName + "Plugin"
 
+	if f.hostService != nil {
+		g.P("func(p *", pluginName, ") InstantiateHost(ctx ", contextPackage.Ident("Context"), ",r ", wazeroPackage.Ident("Runtime"), ",h ", f.hostService.GoName, ") error{return (_", strings.ToLower(f.hostService.GoName[:1])+f.hostService.GoName[1:], "{h}).Instantiate(ctx,r)}")
+	}
 	g.P("const ", pluginName, "APIVersion = ", service.Version)
 	g.P(fmt.Sprintf(`
 		type %s struct {
@@ -173,23 +172,22 @@ func genHost(g *protogen.GeneratedFile, f *fileInfo, service *serviceInfo) {
 		}`
 	}
 
-	g.P(fmt.Sprintf(`
-		type %s interface {
-			Close(ctx %s) error
-			%s
-		}
-	`,
-		structName,
-		g.QualifiedGoIdent(contextPackage.Ident("Context")),
-		service.GoName,
-	))
+	instanceName := service.GoName + "Instance"
+	g.P("// ", instanceName, " owns one guest. Serialize calls on each instance.")
+	g.P("type ", instanceName, " interface {")
+	g.P("Close(ctx ", contextPackage.Ident("Context"), ") error")
+	g.P(service.GoName)
+	for _, m := range service.Methods {
+		g.P(m.GoName, "Encoded(ctx ", contextPackage.Ident("Context"), ", data []byte)(*", m.Output.GoIdent, ",error)")
+	}
+	g.P("}")
 
 	// LoadPath: read file, delegate to LoadBinary.
 	g.P(fmt.Sprintf("func (p *%s) LoadPath(ctx %s, pluginPath string %s) (%s, error) {",
 		pluginName,
 		g.QualifiedGoIdent(contextPackage.Ident("Context")),
 		hostFunctionsArg,
-		structName,
+		instanceName,
 	))
 	g.P(fmt.Sprintf(`b, err := %s(pluginPath)
 		if err != nil {
@@ -208,7 +206,7 @@ func genHost(g *protogen.GeneratedFile, f *fileInfo, service *serviceInfo) {
 		g.QualifiedGoIdent(contextPackage.Ident("Context")),
 		g.QualifiedGoIdent(ioPackage.Ident("Reader")),
 		hostFunctionsArg,
-		structName,
+		instanceName,
 	))
 	g.P(fmt.Sprintf(`b, err := %s(reader)
 		if err != nil {
@@ -226,34 +224,27 @@ func genHost(g *protogen.GeneratedFile, f *fileInfo, service *serviceInfo) {
 		pluginName,
 		g.QualifiedGoIdent(contextPackage.Ident("Context")),
 		hostFunctionsArg,
-		structName,
+		instanceName,
 	))
 
-	g.P(fmt.Sprintf(`// Create a new runtime so that multiple modules will not conflict
-		r, err := p.newRuntime(ctx)
-		if err != nil {
-			return nil, err
-		}
-		%s
-
-		// Compile the WebAssembly module using the default configuration.
-		code, err := r.CompileModule(ctx, b)
-		if err != nil {
-			return nil, err
-		}
-
-		// InstantiateModule runs the "_start" function, WASI's "main".
-		module, err := r.InstantiateModule(ctx, code, p.moduleConfig)
-		if err != nil {
-			// Note: Most compilers do not exit the module after running "_start",
-			// unless there was an Error. This allows you to call exported functions.
-			if exitErr, ok := err.(*%s); ok && exitErr.ExitCode() != 0 {
-				return nil, %s("unexpected exit_code: %%d", exitErr.ExitCode())
-			} else if !ok {
-				return nil, err
-			}
-		}
-
+	// Ownership differs between LoadBinary and Instantiate. Only LoadBinary
+	// owns the runtime. Neither path should retain a failed module.
+	g.P("r,err:=p.newRuntime(ctx); if err!=nil{return nil,err}")
+	g.P("success:=false;defer func(){if !success{r.Close(ctx)}}()")
+	g.P(exportHostFunctions)
+	g.P("code,err:=r.CompileModule(ctx,b);if err!=nil{return nil,err}")
+	g.P("instance,err:=p.instantiate(ctx,r,code,p.moduleConfig);if err!=nil{return nil,err};instance.runtime=r;success=true;return instance,nil}")
+	g.P("// Instantiate borrows r and code. Install WASI and any host imports once on r before use.")
+	g.P("func(p *", pluginName, ") Instantiate(ctx ", contextPackage.Ident("Context"), ",r ", wazeroPackage.Ident("Runtime"), ",code ", wazeroPackage.Ident("CompiledModule"), ")(", instanceName, ",error){")
+	g.P("instance,err:=p.instantiate(ctx,r,code,p.moduleConfig.WithName(\"\"));if err!=nil{return nil,err};return instance,nil}")
+	g.P("func(p *", pluginName, ") instantiate(ctx ", contextPackage.Ident("Context"), ",r ", wazeroPackage.Ident("Runtime"), ",code ", wazeroPackage.Ident("CompiledModule"), ", config ", wazeroPackage.Ident("ModuleConfig"), ")(*", structName, "Plugin,error){")
+	g.P("module,err:=r.InstantiateModule(ctx,code,config);if err!=nil{return nil,err}")
+	g.P("instance,err:=p.bind(ctx,module);if err!=nil{module.Close(ctx);return nil,err};return instance,nil}")
+	g.P("// Bind takes ownership of an initialized module on success only. The caller owns its runtime.")
+	g.P("func(p *", pluginName, ") Bind(ctx ", contextPackage.Ident("Context"), ",module ", wazeroAPIPackage.Ident("Module"), ")(", instanceName, ",error){")
+	g.P("instance,err:=p.bind(ctx,module);if err!=nil{return nil,err};return instance,nil}")
+	g.P("func(p *", pluginName, ") bind(ctx ", contextPackage.Ident("Context"), ",module ", wazeroAPIPackage.Ident("Module"), ")(*", structName, "Plugin,error){")
+	g.P(fmt.Sprintf(`
 		// Compare API versions with the loading plugin
 		apiVersion := module.ExportedFunction("%s_api_version")
 		if apiVersion == nil {
@@ -262,155 +253,61 @@ func genHost(g *protogen.GeneratedFile, f *fileInfo, service *serviceInfo) {
 		results, err := apiVersion.Call(ctx)
 		if err != nil {
 			return nil, err
-		} else if len(results) != 1 {
+		} else if len(results) != 1 || apiVersion.Definition().ResultTypes()[0] != %s {
 			return nil, %s("invalid %s_api_version signature")
 		}
-		if results[0] != %sAPIVersion {
-			return nil, fmt.Errorf("API version mismatch, host: %%d, plugin: %%d", %sAPIVersion, results[0])
+		if results[0] & 0xffffffff00000000 != %s { return nil, &%s{Version:results[0]} }
+ if uint32(results[0]) != %sAPIVersion {
+			return nil, %s("API version mismatch, host: %%d, plugin: %%d", %sAPIVersion, uint32(results[0]))
 		}
 `,
-		exportHostFunctions,
-		g.QualifiedGoIdent(wazeroSysPackage.Ident("ExitError")),
-		g.QualifiedGoIdent(fmtPackage.Ident("Errorf")),
 		toSnakeCase(service.GoName),
 		g.QualifiedGoIdent(errorsPackage.Ident("New")),
 		toSnakeCase(service.GoName),
+		g.QualifiedGoIdent(wazeroAPIPackage.Ident("ValueTypeI64")),
 		g.QualifiedGoIdent(errorsPackage.Ident("New")),
 		toSnakeCase(service.GoName),
-		pluginName, pluginName,
+		g.QualifiedGoIdent(wire.Ident("ABI")), g.QualifiedGoIdent(pluginWasmPackage.Ident("ABIError")), pluginName, g.QualifiedGoIdent(fmtPackage.Ident("Errorf")), pluginName,
 	))
 
 	errorsNew := g.QualifiedGoIdent(errorsPackage.Ident("New"))
 	for _, method := range service.Methods {
-		varName := strings.ToLower(method.GoName[:1] + method.GoName[1:])
+		varName := "rpc" + method.GoName
 		funcName := toSnakeCase(service.GoName + method.GoName)
 		g.P(varName, `:= module.ExportedFunction("`, funcName, `")`)
 		g.P("if ", varName, `== nil { return nil, `, errorsNew, `("`, funcName, ` is not exported")}`)
 	}
 
-	g.P(fmt.Sprintf(`
-		malloc := module.ExportedFunction("malloc")
-		if malloc == nil {
-			return nil, %s("malloc is not exported")
-		}
-
-		free := module.ExportedFunction("free")
-		if free == nil {
-			return nil, %s("free is not exported")
-		}`,
-		errorsNew, errorsNew))
-
-	g.P("return &", structName, "Plugin {",
-		`
-         runtime: r,
-         module: module,
-		 malloc: malloc,
-		 free: free,`)
-
+	g.P("if module.ExportedFunction(\"malloc\")==nil || module.ExportedFunction(\"free\")==nil{return nil,", errorsNew, "(\"missing guest allocator\")}")
+	g.P("var input ", pluginWasmPackage.Ident("InputBuffer"))
+	g.P("if err:=input.EnableEmptyResponses(ctx,module,", strconv.Quote(toSnakeCase(service.GoName)+"_enable_empty_responses"), ");err!=nil{return nil,err}")
+	g.P("return &", structName, "Plugin{module:module,input:input,")
 	for _, method := range service.Methods {
-		varName := strings.ToLower(method.GoName[:1] + method.GoName[1:])
+		varName := "rpc" + method.GoName
 		g.P(varName, ": ", varName, ",")
 	}
-	g.P("}, nil")
-	g.P("}")
-	g.P()
-
-	// Close plugin instance
-	g.P(fmt.Sprintf(`func (p *%sPlugin) Close(ctx %s) (err error) {
-		if r := p.runtime; r != nil {
-			r.Close(ctx)
-		}
-		return
-	}
-	`,
-		structName,
-		g.QualifiedGoIdent(contextPackage.Ident("Context")),
-	))
-
+	g.P("},nil}")
+	g.P("func(p *", structName, "Plugin) Close(ctx ", contextPackage.Ident("Context"), ")error{if p.runtime!=nil{return p.runtime.Close(ctx)};return p.module.Close(ctx)}")
 	// Struct definition
 	moduleType := g.QualifiedGoIdent(wazeroAPIPackage.Ident("Module"))
 	funcType := g.QualifiedGoIdent(wazeroAPIPackage.Ident("Function"))
 	g.P("type ", structName, "Plugin struct{")
-	g.P(fmt.Sprintf(`
-		runtime  %s
-		module   %s
-		malloc   %s 
-		free     %s`,
-		g.QualifiedGoIdent(wazeroPackage.Ident("Runtime")), moduleType, funcType, funcType))
-
-	for _, method := range service.Methods {
-		varName := strings.ToLower(method.GoName[:1] + method.GoName[1:])
-		g.P(varName, " ", funcType)
+	g.P("runtime ", wazeroPackage.Ident("Runtime"))
+	g.P("module ", moduleType)
+	g.P("input ", pluginWasmPackage.Ident("InputBuffer"))
+	for _, m := range service.Methods {
+		g.P("rpc"+m.GoName, " ", funcType)
 	}
 	g.P("}")
-
-	for _, method := range service.Methods {
-		genPluginMethod(g, f, method, structName+"Plugin")
+	for _, m := range service.Methods {
+		ctx := contextPackage.Ident("Context")
+		field := "rpc" + m.GoName
+		g.P("func(p *", structName, "Plugin) ", m.GoName, "(ctx ", ctx, ", request *", m.Input.GoIdent, ")(*", m.Output.GoIdent, ",error){")
+		g.P("return p.", m.GoName, "Encoded(ctx,", wire.Ident("Marshal"), "(request))}")
+		g.P("// ", m.GoName, "Encoded accepts a trusted FlatBuffer containing the full request.")
+		g.P("func(p *", structName, "Plugin) ", m.GoName, "Encoded(ctx ", ctx, ", data []byte)(*", m.Output.GoIdent, ",error){")
+		g.P("return ", pluginWasmPackage.Ident("Call"), "(ctx,p.module,&p.input,p.", field, ",data,", helper(m.Output, "Unmarshal"), ")}")
 	}
-}
-
-func genPluginMethod(g *protogen.GeneratedFile, f *fileInfo, method *protogen.Method, structName string) {
-	g.P("func (p *", structName, ")", method.GoName, "(ctx ", g.QualifiedGoIdent(contextPackage.Ident("Context")),
-		", request *", g.QualifiedGoIdent(method.Input.GoIdent), ")",
-		"(*", g.QualifiedGoIdent(method.Output.GoIdent), ", error) {")
-
-	errorHandling := "if err != nil {return nil , err}"
-	g.P("data, err := request.MarshalVT()")
-	g.P(errorHandling)
-	g.P("dataSize := uint64(len(data))")
-	g.P(fmt.Sprintf(`
-			var dataPtr uint64
-			// If the input data is not empty, we must allocate the in-Wasm memory to store it, and pass to the plugin.
-			if dataSize != 0 {
-				results, err := p.malloc.Call(ctx, dataSize)
-				%s
-				dataPtr = results[0]
-				// This pointer is managed by the Wasm module, which is unaware of external usage.
-				// So, we have to free it when finished
-				defer p.free.Call(ctx, dataPtr)
-
-				// The pointer is a linear memory offset, which is where we write the name.
-				if !p.module.Memory().Write(uint32(dataPtr), data) {
-					return nil, fmt.Errorf("Memory.Write(%%d, %%d) out of range of memory size %%d", dataPtr, dataSize, p.module.Memory().Size())
-				}
-			}
-`, errorHandling))
-
-	g.P("ptrSize, err := p.", strings.ToLower(method.GoName[:1]+method.GoName[1:]),
-		".Call(ctx, dataPtr, dataSize)")
-	g.P(errorHandling)
-	g.P(fmt.Sprintf(`
-			resPtr := uint32(ptrSize[0] >> 32)
-			resSize := uint32(ptrSize[0])
-			var isErrResponse bool
-			if (resSize & %s) > 0 {
-				isErrResponse = true
-				resSize &^= %s
-			}
-
-			// The pointer is a linear memory offset, which is where we write the name.
-			bytes, ok := p.module.Memory().Read(resPtr, resSize)
-			if !ok {
-				return nil, fmt.Errorf("Memory.Read(%%d, %%d) out of range of memory size %%d",
-					resPtr, resSize, p.module.Memory().Size())
-			}
-
-			if isErrResponse {
-				return nil, %s(string(bytes))
-			}
-
-			response := new(%s)
-			if err = response.UnmarshalVT(bytes); err != nil {
-				return nil, err
-			}
-
-			return response, nil`,
-		ErrorMaskBit,
-		ErrorMaskBit,
-		g.QualifiedGoIdent(errorsPackage.Ident("New")),
-		g.QualifiedGoIdent(method.Output.GoIdent)),
-	)
-	g.P("}")
 }
 
 var matchFirstCap = regexp.MustCompile("(.)([A-Z][a-z]+)")

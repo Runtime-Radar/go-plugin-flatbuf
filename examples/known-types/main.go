@@ -9,9 +9,9 @@ import (
 
 	"github.com/tetratelabs/wazero"
 
-	"github.com/runtime-radar/go-plugin/examples/known-types/known"
-	"github.com/runtime-radar/go-plugin/types/known/structpb"
-	"github.com/runtime-radar/go-plugin/types/known/timestamppb"
+	"github.com/runtime-radar/go-plugin-flatbuf/examples/known-types/known"
+	"github.com/runtime-radar/go-plugin-flatbuf/types/known/structpb"
+	"github.com/runtime-radar/go-plugin-flatbuf/types/known/timestamppb"
 )
 
 func main() {

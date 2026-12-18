@@ -20,7 +20,7 @@ NOTE: You must specify `type=host` in the comment. It represents the service is 
 Then, generate source code.
 
 ```shell
-$ protoc --go-plugin_out=. --go-plugin_opt=paths=source_relative greeting/greet.proto 
+$ protoc --go-plugin-flatbuf_out=. --go-plugin-flatbuf_opt=paths=source_relative greeting/greet.proto
 ```
 
 ## Implement host functions
@@ -28,8 +28,8 @@ The following interface is generated.
 
 ```go
 type HostFunctions interface {
-	HttpGet(context.Context, HttpGetRequest) (HttpGetResponse, error)
-	Log(context.Context, LogRequest) (emptypb.Empty, error)
+	HttpGet(context.Context, *HttpGetRequest) (*HttpGetResponse, error)
+	Log(context.Context, *LogRequest) (*emptypb.Empty, error)
 }
 ```
 
@@ -40,26 +40,26 @@ Implement that interface.
 type myHostFunctions struct{}
 
 // HttpGet is embedded into the plugin and can be called by the plugin.
-func (myHostFunctions) HttpGet(ctx context.Context, request greeting.HttpGetRequest) (greeting.HttpGetResponse, error) {
+func (myHostFunctions) HttpGet(ctx context.Context, request *greeting.HttpGetRequest) (*greeting.HttpGetResponse, error) {
 	resp, err := http.Get(request.Url)
 	if err != nil {
-		return greeting.HttpGetResponse{}, err
+		return nil, err
 	}
 	defer resp.Body.Close()
 
 	buf, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return greeting.HttpGetResponse{}, err
+		return nil, err
 	}
 
-	return greeting.HttpGetResponse{Response: buf}, nil
+	return &greeting.HttpGetResponse{Response: buf}, nil
 }
 
 // Log is embedded into the plugin and can be called by the plugin.
-func (myHostFunctions) Log(ctx context.Context, request greeting.LogRequest) (emptypb.Empty, error) {
+func (myHostFunctions) Log(ctx context.Context, request *greeting.LogRequest) (*emptypb.Empty, error) {
 	// Use the host logger
 	log.Println(request.GetMessage())
-	return emptypb.Empty{}, nil
+	return &emptypb.Empty{}, nil
 }
 ```
 
@@ -77,12 +77,12 @@ The embedded host functions can be called in plugins.
 hostFunctions := greeting.NewHostFunctions()
 
 // Logging via the host function
-hostFunctions.Log(ctx, greeting.LogRequest{
+hostFunctions.Log(ctx, &greeting.LogRequest{
 	Message: "Sending a HTTP request...",
 })
 
 // HTTP GET via the host function
-resp, err := hostFunctions.HttpGet(ctx, greeting.HttpGetRequest{Url: "http://ifconfig.me"})
+resp, err := hostFunctions.HttpGet(ctx, &greeting.HttpGetRequest{Url: "http://ifconfig.me"})
 ```
 
 ## Compile a plugin

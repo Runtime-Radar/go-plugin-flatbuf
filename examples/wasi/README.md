@@ -5,7 +5,7 @@ This example shows how to access the local files.
 A proto file is under `./cat`.
 
 ```shell
-$ protoc --go-plugin_out=. --go-plugin_opt=paths=source_relative cat/cat.proto
+$ protoc --go-plugin-flatbuf_out=. --go-plugin-flatbuf_opt=paths=source_relative cat/cat.proto
 ```
 
 ## Pass fs.FS in a host
@@ -13,7 +13,7 @@ A host can control which files/dirs plugins can access.
 
 ```go
 import (
-    "github.com/runtime-radar/go-plugin/options"
+    "github.com/runtime-radar/go-plugin-flatbuf/examples/wasi/cat"
 )
 
 //go:embed testdata/hello.txt
@@ -25,7 +25,7 @@ func run() error {
 		mc := wazero.NewModuleConfig().
             WithStdout(os.Stdout). // Attach stdout so that the plugin can write outputs to stdout
             WithStderr(os.Stderr). // Attach stderr so that the plugin can write errors to stderr
-            WithFS(f)              // Loaded plugins can access only files that the host allows.
+            WithStartFunctions("_initialize").WithFS(f) // Loaded plugins can access only files that the host allows.
         p, err := cat.NewFileCatPlugin(ctx, cat.WazeroModuleConfig(mc))
 ```
 
@@ -38,15 +38,15 @@ A plugin can open a file as usual.
 ```go
 b, err := os.ReadFile(request.GetFilePath())
 if err != nil {
-    return cat.FileCatReply{}, err
+    return nil, err
 }
 ```
 
 ## Compile a plugin
-Use TinyGo to compile the plugin to Wasm.
+Use Go to compile the plugin to Wasm.
 
 ```shell
-$ tinygo build -o plugin/plugin.wasm -scheduler=none -target=wasi --no-debug plugin/plugin.go
+$ GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o plugin/plugin.wasm plugin/plugin.go
 ```
 
 ## Run

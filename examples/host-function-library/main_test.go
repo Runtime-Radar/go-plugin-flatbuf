@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"github.com/runtime-radar/go-plugin/tests"
+	"github.com/runtime-radar/go-plugin-flatbuf/tests"
 	"github.com/stretchr/testify/assert"
 )
 

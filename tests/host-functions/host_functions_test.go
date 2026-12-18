@@ -3,10 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"testing"
 
-	"github.com/runtime-radar/go-plugin/tests/host-functions/proto"
+	"github.com/runtime-radar/go-plugin-flatbuf/tests/host-functions/proto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tetratelabs/wazero"
@@ -92,4 +93,23 @@ var _ proto.HostFunctions = (*myEmptyHostFunctions)(nil)
 // ParseJson is embedded into the plugin and can be called by the plugin.
 func (myEmptyHostFunctions) ParseJson(_ context.Context, _ *proto.ParseJsonRequest) (*proto.ParseJsonResponse, error) {
 	return &proto.ParseJsonResponse{Response: &proto.Person{}}, nil
+}
+
+type failingHost struct{}
+
+func (failingHost) ParseJson(context.Context, *proto.ParseJsonRequest) (*proto.ParseJsonResponse, error) {
+	return nil, errors.New("JSON rejected")
+}
+
+func TestCallbackError(t *testing.T) {
+	ctx := t.Context()
+	p, err := proto.NewGreeterPlugin(ctx)
+	require.NoError(t, err)
+	plugin, err := p.LoadPath(ctx, "plugin/plugin.wasm", failingHost{})
+	require.NoError(t, err)
+	defer plugin.Close(ctx)
+	for range 2 {
+		_, err = plugin.Greet(ctx, nil)
+		require.EqualError(t, err, "JSON rejected")
+	}
 }

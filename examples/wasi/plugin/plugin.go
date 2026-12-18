@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/runtime-radar/go-plugin/examples/wasi/cat"
+	"github.com/runtime-radar/go-plugin-flatbuf/examples/wasi/cat"
 )
 
 // main is required for Go to compile to Wasm.

@@ -35,6 +35,7 @@ func (gg *Generator) generateOptionsFile(f *fileInfo) {
 		return func(ctx %s) (%s, error) {
 			r := %s(ctx)
 			if _, err := %s(ctx, r); err != nil {
+                r.Close(ctx)
 				return nil, err
 			}
 

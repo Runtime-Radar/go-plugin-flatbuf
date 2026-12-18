@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/runtime-radar/go-plugin/tests/host-functions/proto"
+	"github.com/runtime-radar/go-plugin-flatbuf/tests/host-functions/proto"
 )
 
 // main is required for Go to compile to Wasm.

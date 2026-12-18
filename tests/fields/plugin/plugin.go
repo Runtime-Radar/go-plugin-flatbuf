@@ -6,8 +6,8 @@ import (
 	"context"
 	"errors"
 
-	"github.com/runtime-radar/go-plugin/tests/fields/proto"
-	"github.com/runtime-radar/go-plugin/types/known/emptypb"
+	"github.com/runtime-radar/go-plugin-flatbuf/tests/fields/proto"
+	"github.com/runtime-radar/go-plugin-flatbuf/types/known/emptypb"
 )
 
 // main is required for Go to compile to Wasm.
@@ -45,12 +45,12 @@ func (p TestPlugin) Test(_ context.Context, request *proto.Request) (*proto.Resp
 		P: request.GetP()[1:],
 		Q: func() map[string]*proto.IntValue {
 			q := request.GetQ()
-			q["key"].A++
+			q["key"] = &proto.IntValue{A: q["key"].GetA() + 1}
 			return q
 		}(),
 		R: func() *proto.Response_Nested {
 			r := request.GetR()
-			if r.A == "samurai" {
+			if r.GetA() == "samurai" {
 				return &proto.Response_Nested{
 					A: "ninja",
 				}
@@ -62,5 +62,9 @@ func (p TestPlugin) Test(_ context.Context, request *proto.Request) (*proto.Resp
 }
 
 func (p TestPlugin) TestError(_ context.Context, request *proto.ErrorRequest) (*proto.Response, error) {
-	return nil, errors.New(request.ErrText)
+	return nil, errors.New(request.GetErrText())
+}
+
+func (TestPlugin) Echo(_ context.Context, request *proto.Payload) (*proto.Payload, error) {
+	return request, nil
 }

@@ -10,7 +10,7 @@ import (
 	"math"
 	"unicode/utf8"
 
-	"google.golang.org/protobuf/runtime/protoimpl"
+	"fmt"
 )
 
 // NewValue constructs a Value from a general-purpose Go interface.
@@ -55,7 +55,7 @@ func NewValue(v interface{}) (*Value, error) {
 		return NewNumberValue(float64(v)), nil
 	case string:
 		if !utf8.ValidString(v) {
-			return nil, protoimpl.X.NewError("invalid UTF-8 in string: %q", v)
+			return nil, fmt.Errorf("invalid UTF-8 in string: %q", v)
 		}
 		return NewStringValue(v), nil
 	case []byte:
@@ -74,7 +74,7 @@ func NewValue(v interface{}) (*Value, error) {
 		}
 		return NewListValue(v2), nil
 	default:
-		return nil, protoimpl.X.NewError("invalid type: %T", v)
+		return nil, fmt.Errorf("invalid type: %T", v)
 	}
 }
 
@@ -157,7 +157,7 @@ func NewStruct(v map[string]interface{}) (*Struct, error) {
 	x := &Struct{Fields: make(map[string]*Value, len(v))}
 	for k, v := range v {
 		if !utf8.ValidString(k) {
-			return nil, protoimpl.X.NewError("invalid UTF-8 in string: %q", k)
+			return nil, fmt.Errorf("invalid UTF-8 in string: %q", k)
 		}
 		var err error
 		x.Fields[k], err = NewValue(v)

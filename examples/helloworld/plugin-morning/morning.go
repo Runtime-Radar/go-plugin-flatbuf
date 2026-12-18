@@ -5,7 +5,7 @@ package main
 import (
 	"context"
 
-	"github.com/runtime-radar/go-plugin/examples/helloworld/greeting"
+	"github.com/runtime-radar/go-plugin-flatbuf/examples/helloworld/greeting"
 )
 
 func main() {}

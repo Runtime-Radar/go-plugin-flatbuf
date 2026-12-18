@@ -1,520 +1,202 @@
-# Go Plugin System over WebAssembly
+# go-plugin-flatbuf
 
-<img src="imgs/icon.png" width="200">
+Define a service in a `.proto` file and implement the generated Go interface in a WebAssembly plugin. The host calls the plugin through ordinary Go methods. Plugins can also call functions the host exposes.
 
-`go-plugin` is a Go (golang) plugin system over WebAssembly (abbreviated Wasm).
-As a plugin is compiled to Wasm, it can be size-efficient, memory-safe, sandboxed and portable.
-The plugin system auto-generates Go SDK for plugins from [Protocol Buffers][protobuf] files.
-While it is powered by Wasm, plugin authors/users don't have to be aware of the Wasm specification since the raw Wasm APIs are capsulated by the SDK.
+`protoc` reads the service and message definitions at build time. At runtime, [wazero](https://github.com/tetratelabs/wazero) runs the plugin and the SDK uses **FlatBuffers for every request and response** in both directions. The generated code handles packing, memory transfers and decoding.
 
-It uses the same definition as gRPC, but `go-plugin` communicates with plugins in memory, not over RPC.
+This is a fork of [go-plugin](https://github.com/Runtime-Radar/go-plugin) with its own Go module, generator and binary interface. [Migrating an existing plugin](#migrating-from-go-plugin) requires rebuilding it.
 
-It is inspired by [hashicorp/go-plugin][hashicorp-go-plugin].
+## Run the example
 
-## Features
-The Go plugin system supports a number of features:
+With Go 1.25 or newer, run these commands from the repository root. The generated SDK is included, so you can try the example without installing `protoc`.
 
-**Auto-generated Go interfaces:** The plugin system generates Go code for hosts and plugins from Protocol Buffers files like gRPC.
-It is easy to learn how to use `go-plugin` for protobuf/gRPC users.
+```sh
+cd examples/helloworld
+GOOS=wasip1 GOARCH=wasm go generate main.go
+go run .
+```
 
-**Plugins are Go interface implementations:** 
-Raw Wasm APIs are hidden so that user can write and consume plugins naturally.
-To a plugin author: you just implement an interface as if it were going to run in the same process.
-For a plugin user: you just use and call functions on an interface as if it were in the same process.
-This plugin system handles the communication in between.
+The [host](examples/helloworld/main.go) loads two separate Wasm modules that implement the same `Greeter` interface. Each handles the same request differently.
 
-**Safe:** Wasm describes a memory-safe, sandboxed execution environment.
-Plugins cannot access filesystem and network unless hosts allow those operations.
-Even 3rd-party plugins can be executed safely.
-Plugins can't crash the host process as it is sandboxed.
+```text
+Good morning, go-plugin
+Good evening, go-plugin
+```
 
-**Portable:** Wasm is designed as a portable compilation target for programming languages.
-Plugins compiled to Wasm can be used anywhere.
-A plugin author doesn't have to distribute multi-arch binaries.
+## Build a plugin
 
-**Efficient:**
-The Wasm stack machine is designed to be encoded in a size- and load-time-efficient binary format.
+### 1. Define the service
 
-**Bidirectional communication:**
-Wasm allows embedding host functions.
-As Wasm restricts some capabilities such as network access for security, plugins can call host functions that explicitly embedded by a host to extend functionalities.
+The [greeting schema](examples/helloworld/greeting/greet.proto) uses a service comment to tell the generator which methods the plugin implements. The version belongs to the whole service.
 
-**Stdout/Stderr Syncing:**
-Plugins can use stdout/stderr as usual and the output will get mirrored back to the host process.
-The host process can control what io.Writer is attached to stdout/stderr of plugins.
-
-**Protocol Versioning:**
-A very basic "protocol version" is supported that can be incremented to invalidate any previous plugins.
-This is useful when interface signatures are changing, protocol level changes are necessary, etc.
-When a protocol version is incompatible, a human friendly error message is shown to the end user.
-
-## Architecture
-`go-plugin` generates Go SDK for a host and plugins.
-The plugin system works by loading the Wasm file and communicating over exporting/exported methods.
-
-This architecture has a number of benefits:
-
-- Plugins can't crash your host process: a panic in a plugin is handled by the Wasm runtime and doesn't panic the plugin user.
-- Plugins are very easy to write: just write a Go application and `GOOS=wasip1 GOARCH=wasm go build`.
-- Plugins are very easy to distribute: just compile the Go source code to the Wasm binary once and distribute it.
-- Plugins are very easy to install: just put the Wasm binary in a location where the host will find it.
-- Plugins can be secure: the plugin is executed in a sandbox and doesn't have access to the local filesystem and network by default.
-
-## Installation
-
-Download a binary [here][releases] and put it in `$PATH`.
-
-## Requirements
-- Go 1.24+
-
-## Support Policy
-`go-plugin` is based on [Wazero][wazero] runtime and has Support Policy which follows [same rules](https://github.com/tetratelabs/wazero/?tab=readme-ov-file#go):
-> wazero follows the same version policy as Go's [Release Policy](https://go.dev/doc/devel/release): two versions. wazero will ensure these versions work and bugs are valid if there's an issue with a current Go version.
-
-For example, if current version of Go is `go1.25`, `go-plugin` is ensured to work with Go versions:
-- `go1.24`
-- `go1.25`
-
-## Usage
-To use the plugin system, you must take the following steps.
-These are high-level steps that must be done.
-Examples are available in the `examples/` directory.
-
-1. Choose the interface(s) you want to expose for plugins.
-    - Define [Messages][protobuf-message] and [Services][protobuf-service] in a proto file.
-1. Generate SDK for a host and plugin by `go-plugin`.
-1. Implement the Go interface defined in the plugin SDK.
-1. Compile your plugin to Wasm.
-1. Load the plugin and call the defined methods.
-
-The development flow is as below.
-
-<img src="imgs/architecture.png" width="600">
-
-## Tutorial
-Let's create a hello-world plugin.
-
-### Prerequisite
-Install the following tools:
-
-- `runtime-radar/go-plugin` (See `Installation`)
-- [protoc][protoc]
-- [Go][go-installation]
-
-### Choose the interface you want to expose for plugins
-Create `greeting.proto`.
-
-```protobuf
+```proto
 syntax = "proto3";
 package greeting;
 
-option go_package = "github.com/runtime-radar/go-plugin/examples/helloworld/greeting";
+option go_package = "github.com/runtime-radar/go-plugin-flatbuf/examples/helloworld/greeting";
 
-// The greeting service definition.
 // go:plugin type=plugin version=1
 service Greeter {
-  // Sends a greeting
-  rpc SayHello(GreetRequest) returns (GreetReply) {}
+  rpc Greet(GreetRequest) returns (GreetReply) {}
 }
 
-// The request message containing the user's name.
-message GreetRequest {
-  string name = 1;
-}
-
-// The reply message containing the greetings
-message GreetReply {
-  string message = 1;
-}
+message GreetRequest { string name = 1; }
+message GreetReply   { string message = 1; }
 ```
 
-Most of the definitions are simply as per [the Protocol Buffers specification][protobuf-spec].
-The only difference is the line starting with `// go:plugin`.
-It defines parameters for `go-plugin`.
-`type=plugin` means the service defines the plugin interface.
+For your own project, set `go_package` to the Go import path of your generated package. Use `// go:plugin type=host` for a service the plugin can call on the host. The [host functions example](examples/host-functions) shows both directions in one schema.
 
-### Generate SDK
-Run the following command.
+### 2. Generate the Go SDK
 
-```shell
-$ protoc --go-plugin_out=. --go-plugin_opt=paths=source_relative greeting.proto
+Install `protoc` with its standard includes. Run the following commands from the repository root. Make sure your Go binary directory (usually `$(go env GOPATH)/bin`) is on your `PATH`.
+
+```sh
+go install ./cmd/protoc-gen-go-plugin-flatbuf
+
+protoc --go-plugin-flatbuf_out=. \
+  --go-plugin-flatbuf_opt=paths=source_relative \
+  examples/helloworld/greeting/greet.proto
 ```
 
-Then, you will find 4 files generated in the same directory, `greet.pb.go`, `greet_host.pb.go`, `greet_plugin.pb.go` and `greet_vtproto.pb.go`.
+The generator writes Go types, getters, FlatBuffers codecs, host and guest bindings, and a companion [FlatBuffers schema](examples/helloworld/greeting/greet.fbs) beside the input file. Generate imported application messages with the same tool. You can use the SDK without running `flatc` or `protoc-gen-go`.
 
-#### Optional: Skip the go protobuf generation
+### 3. Implement the guest
 
-If the plugin should be used together with other generators like
-[`protoc-gen-go`](https://pkg.go.dev/github.com/golang/protobuf/protoc-gen-go),
-then it may be helpful to skip the standard protobuf generation. This can be
-done by setting the option `disable_pb_gen=true`, for example:
-
-```shell
-$ protoc \
-    --go_opt=paths=source_relative --go_out=. \
-    --go-plugin_opt=paths=source_relative,disable_pb_gen=true --go-plugin_out=. \
-    greeting.proto
-```
-
-### Implement a plugin
-The `Greeter` interface is generated as below in the previous step. 
+The [morning plugin](examples/helloworld/plugin-morning/morning.go) registers its implementation in `init`. The host calls `Greet` through the generated Wasm export.
 
 ```go
-type Greeter interface {
-	SayHello(context.Context, GreetRequest) (GreetReply, error)
-}
-```
+type GoodMorning struct{}
 
-A plugin author needs to implement `Greeter` and registers the struct via `RegisterGreeter`.
-In this tutorial, we use `plugin.go` as a file name, but it doesn't matter.
-
-```go
-//go:build wasip1
-
-package main
-
-import (
-	"context"
-
-	"github.com/path/to/your/greeting"
-)
-
-// main is required for Go to compile to Wasm.
 func main() {}
 
 func init() {
-	greeting.RegisterGreeter(MyPlugin{})
+    greeting.RegisterGreeter(GoodMorning{})
 }
 
-type MyPlugin struct{}
-
-func (m MyPlugin) SayHello(ctx context.Context, request greeting.GreetRequest) (greeting.GreetReply, error) {
-	return greeting.GreetReply{
-		Message: "Hello, " + request.GetName(),
-	}, nil
+func (GoodMorning) Greet(_ context.Context, req *greeting.GreetRequest) (*greeting.GreetReply, error) {
+    return &greeting.GreetReply{Message: "Good morning, " + req.GetName()}, nil
 }
 ```
 
-Then, compile it to Wasm by Go.
+**Read guest requests through getters.** The guest reads fields lazily from a borrowed buffer. For example, `req.Name` can be empty even when `req.GetName()` returns a value. Treat the request and its nested values as read-only. Copy any data you need to keep after the call returns.
 
-```shell
-$ GOOS=wasip1 GOARCH=wasm go build -o plugin.wasm -buildmode=c-shared plugin.go
+Build the plugin from the repository root.
+
+```sh
+GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared \
+  -o morning.wasm ./examples/helloworld/plugin-morning
 ```
 
-### Implement a host
-Load the plugin binary and call `SayHello`.
+### 4. Call it from Go
+
+The loader checks the plugin's binary interface and service version. Use `LoadPath` for a file, `LoadReader` for an `io.Reader`, or `LoadBinary` for a byte slice.
 
 ```go
-package main
+func greet(ctx context.Context, name string) (*greeting.GreetReply, error) {
+    loader, err := greeting.NewGreeterPlugin(ctx)
+    if err != nil {
+        return nil, err
+    }
 
-import (
-	"context"
-	"fmt"
-	"log"
+    plugin, err := loader.LoadPath(ctx, "morning.wasm")
+    if err != nil {
+        return nil, err
+    }
+    defer plugin.Close(ctx)
 
-	"github.com/path/to/your/greeting"
-)
-
-func main() {
-	ctx := context.Background()
-	
-	// Initialize a plugin loader
-	p, err := greeting.NewGreeterPlugin(ctx)
-	if err != nil {...}
-	defer p.Close(ctx)
-
-	// Load a plugin
-	plugin, err := p.LoadPath(ctx, "path/to/plugin.wasm")
-	if err != nil {...}
-
-	// Call SayHello
-	reply, err := plugin.SayHello(ctx, greeting.GreetRequest{Name: "go-plugin"})
-	if err != nil {...}
-	
-	// Display the reply
-	fmt.Println(reply.GetMessage())
+    return plugin.Greet(ctx, &greeting.GreetRequest{Name: name})
 }
 ```
 
-### Run
+The host validates the response and copies it into Go-owned memory before releasing the guest buffer. The caller can keep the reply after `plugin.Close`. The host also validates incoming requests from guest callbacks.
 
-```shell
-$ go run main.go
-Hello, go-plugin
-```
+### Empty plugin responses
 
-That's it! It is easy and intuitive.
-You can see the `hello-world` example [here][hello-world].
+The generated loader opts into empty replies once per service instance through an optional `<service>_enable_empty_responses` export. When the method succeeds and `IsEmptyFB()` reports no populated fields, the guest returns a zero result word. The host creates the zero-valued response directly, skipping guest allocation, serialization, validation and the call to `free`. Nonempty responses still use a validated FlatBuffer. Explicitly present optional values, oneof alternatives, nested messages and non-nil collections retain their presence, including zero and empty values. Errors keep their error flag even when the message is empty.
 
-## References
-### Host functions
-Wasm has limited capability as it is secure by design, but those can't be achieved with Wasm itself.
-To expand the capability, many compilers implement system calls using WebAssembly System Interface ([WASI][wasi]).
-But it is still draft ([wasi_snapshot_preview1][wasi_snapshot_preview1]) and some functions are not implemented yet in [wazero][wazero] that `go-plugin` uses for Wasm runtime.
-For example, `sock_recv` and `sock_send` are not supported for now.
-It means plugins don't have network access.
+Older FlatBuffers hosts and plugins continue using ordinary serialized responses. Regenerate and rebuild both sides to use the optimization. Requests and host callbacks are unchanged.
 
-Host functions can be used for this purpose.
-A host function is a function expressed outside WebAssembly but passed to a plugin as an import.
-You can define functions in your host and pass them to plugins so that plugins can call the functions.
-Even though Wasm itself doesn't have network access, you can embed such function to plugins.
+## Run several instances
 
-You can define a service for host functions in a proto file.
-Note that `// go:plugin type=host` is necessary so that `go-plugin` recognizes the service is for host functions.
-The service name is `HostFunctions` in this example, but it doesn't matter.
+Each instance reuses its own input buffer. **Run one call at a time per instance.** For parallel work, create a separate instance for each worker.
 
-```protobuf
-// go:plugin type=host
-service HostFunctions {
-  // Sends a HTTP GET request
-  rpc HttpGet(HttpGetRequest) returns (HttpGetResponse) {}
-}
-```
+### Encode once for several plugins
 
-**NOTE:** the service for host functions must be defined in the same file where other plugin services are defined.
-
-Let's say `Greeter` is defined in the same file as `HostFunctions`.
-Then, `LoadPath()` will be able to take `HostFunctions` as an argument as mentioned later.
-
-```protobuf
-// go:plugin type=plugin version=1
-service Greeter {
-  rpc SayHello(GreetRequest) returns (GreetReply) {}
-}
-```
-
-`go-plugin` generates the corresponding Go interface as below.
+A typed call such as `Greet` packs its argument automatically. When several plugins receive the same input, use [`wire.Marshal`](wire/wire.go) once and pass the resulting bytes to each instance.
 
 ```go
-// go:plugin type=host
-type HostFunctions interface {
-    HttpGet(context.Context, HttpGetRequest) (HttpGetResponse, error)
+func greetAll(ctx context.Context, instances []greeting.GreeterInstance) error {
+    data := wire.Marshal(&greeting.GreetRequest{Name: "Go"})
+    for _, plugin := range instances {
+        reply, err := plugin.GreetEncoded(ctx, data)
+        if err != nil {
+            return err
+        }
+        fmt.Println(reply.GetMessage())
+    }
+    return nil
 }
 ```
 
-Implement the interface.
+`GreetEncoded` expects a trusted FlatBuffer containing the complete request. For untrusted input, use `greeting.UnmarshalGreetRequestFB` to validate and copy the message before calling `Greet`. The low-level `ReadGreetRequestFB` and `DecodeGreetRequestFB` helpers assume a trusted table.
+
+### Compile once for several workers
+
+The `Load*` methods create a runtime for each instance and close it with that instance. To share compiled code across workers, manage the runtime yourself.
+
+1. Create a runtime with `greeting.DefaultWazeroRuntime()(ctx)`. If the service uses host functions, register them once with `loader.InstantiateHost(ctx, r, callbacks)`.
+2. Compile the Wasm bytes once with `r.CompileModule(ctx, wasm)`.
+3. Call `loader.Instantiate(ctx, r, code)` for each worker.
+4. Close the instances, then the compiled module, then the runtime.
+
+If your application already instantiated and initialized the module, call `loader.Bind(ctx, module)`. Success transfers ownership of the module to the returned instance. On failure, the caller still owns it. A `*wasm.ABIError` exposes the complete version word for application-level routing. A service version mismatch within the FlatBuffers ABI is a separate error.
+
+The [shared runtime test](tests/fields/flat_test.go) demonstrates both forms of reuse.
+
+### Encode from an existing Go package
+
+If the host already uses Go types generated from the same proto package, `flat_source` generates host-only packers that accept those types directly. For example, a host using Tetragon can add this option to its generator invocation.
+
+```sh
+--go-plugin-flatbuf_opt=flat_source=tetragon:github.com/cilium/tetragon/api/v1/tetragon
+```
+
+Give the SDK a separate Go import path. The upstream types reachable from the service must have matching fields, getters and oneof wrappers. For a `DetectReq` containing a single event message, build the event and its request envelope in the same builder.
 
 ```go
-// myHostFunctions implements HostFunctions
-type myHostFunctions struct{}
-
-// HttpGet is embedded into the plugin and can be called by the plugin.
-func (myHostFunctions) HttpGet(ctx context.Context, request greeting.HttpGetRequest) (greeting.HttpGetResponse, error) {
-    ...
-}
+builder.Reset()
+eventOffset := guest.PackGetEventsResponseFB(builder, event)
+builder.Finish(api.WrapDetectReqFB(builder, eventOffset))
+reply, err := detector.DetectEncoded(ctx, builder.FinishedBytes())
 ```
 
-And pass it when loading a plugin.
-As described above, `LoadPath()` takes the `HostFunctions` interface.
+Wait until all callers finish before resetting the builder or changing its bytes.
 
-```go
-greetingPlugin, err := p.LoadPath(ctx, "plugin/plugin.wasm", myHostFunctions{})
-```
+## Schema compatibility
 
-Now, plugins can call `HttpGet()`.
-You can see an example [here][host-functions-example].
+**Field declaration order determines FlatBuffers slots.** Each field takes one slot, including each oneof alternative. Append new fields and keep existing slots in place. Reordering fields or changing their types can break compatibility even when protobuf field numbers stay the same. Increment the service version for incompatible changes.
 
-### Define an interface version
-You can define an interface version in the `// go:plugin` line.
+The generator supports unary services, scalars, enums, explicit presence, nested messages, oneofs, maps, repeated fields and [well-known types](types/known). Maps use vectors of entry tables. Repeated byte strings use vectors of single-field tables. Validation limits nesting to 64 tables and bounds traversal of shared objects.
 
-```protobuf
-// go:plugin type=plugin version=2
-service Greeter {
-  // Sends a greeting
-  rpc Greet(GreetRequest) returns (GreetReply) {}
-}
-```
+Streaming methods, extensions, groups and weak fields are unsupported. Generated Go messages do not implement protobuf reflection.
 
-This is useful when interface signatures are changing. 
-When an interface version is incompatible, a human friendly error message is shown to the end user like the following.
+## Migrating from go-plugin
 
-```shell
-API version mismatch, host: 2, plugin: 1
-```
+The loader rejects plugins built for the original protobuf ABI. The high 32 bits of the version export identify the FlatBuffers ABI, and the low 32 bits hold the service version.
 
-## Tips
-### File access
-Refer to [this example][wasi-example].
+1. Update Go imports to `github.com/runtime-radar/go-plugin-flatbuf`, including imports for well-known types.
+2. Switch to `--go-plugin-flatbuf_out` and `--go-plugin-flatbuf_opt`. Remove per-method format annotations, field projections and format build tags.
+3. Remove obsolete generated files and regenerate the SDK for both sides. Use getters in guest request handlers. For manual serialization, use `wire.Marshal` and the generated `Unmarshal<Type>FB` functions.
+4. Rebuild the host and every plugin before deploying them together.
 
-### Logging
-`fmt.Printf` can be used in plugins if you attach `os.Stdout` as below. See [the example][wasi-example] for more details.
+## Examples and tests
 
-```Go
-mc := wazero.NewModuleConfig().
-    WithStdout(os.Stdout). // Attach stdout so that the plugin can write outputs to stdout
-    WithStderr(os.Stderr). // Attach stderr so that the plugin can write errors to stderr
-    WithFS(f)              // Loaded plugins can access only files that the host allows.
-p, err := cat.NewFileCatPlugin(ctx, cat.WazeroModuleConfig(mc))
-```
+| Example | What it shows |
+| --- | --- |
+| [Hello world](examples/helloworld) | Load two plugins with the same interface |
+| [Host functions](examples/host-functions) | Call host-provided functions from a guest |
+| [Host function library](examples/host-function-library) | Register callbacks from a separate package |
+| [WASI](examples/wasi) | Give a plugin access to an embedded filesystem |
+| [Well-known types](examples/known-types) | Use timestamps, durations and structured values |
 
-If you need structured and leveled logging, you can define host functions so that plugins can call those logging functions.
-
-```protobuf
-// The host functions embedded into the plugin
-// go:plugin type=host
-service LoggingFunctions {
-  // Debug log
-  rpc Debug(LogMessage) returns (google.protobuf.Empty) {}
-  // Info log
-  rpc Info(LogMessage) returns (google.protobuf.Empty) {}
-  // Warn log
-  rpc Info(LogMessage) returns (google.protobuf.Empty) {}
-  // Error log
-  rpc Error(LogMessage) returns (google.protobuf.Empty) {}
-}
-```
-
-### Plugin distribution
-A plugin author can use OCI registries such as GitHub Container registry (GHCR) to distribute plugins.
-
-Push:
-
-```shell
-$ oras push ghcr.io/runtime-radar/my-plugin:latest plugin.wasm:application/vnd.module.wasm.content.layer.v1+wasm
-```
-
-Pull:
-
-```shell
-$ oras pull ghcr.io/runtime-radar/my-plugin:latest
-```
-
-## Under the hood
-`go-plugin` uses [wazero][wazero] for Wasm runtime.
-Also, it customizes [protobuf-go][protobuf-go] and [vtprotobuf][vtprotobuf] for generating Go code from proto files.
-
-## Q&A
-### Why not hashicorp/go-plugin?
-Launching a plugin as a subprocess is not secure.
-In addition, plugin authors need to distribute multi-arch binaries.
-
-### Why not [the official `plugin` package][plugin]?
-It is not schema-driven like Protocol Buffers and can easily break signature.
-
-### Why not using [protobuf-go][protobuf-go] directly?
-
-`go-plugin` used to rely on TinyGo, which [doesn't support Protocol Buffers](https://github.com/tinygo-org/tinygo/issues/2667) natively.
-`go-plugin` generates Go code differently from [protobuf-go] so that TinyGo could compile it.
-Now that Go supports WASI (wasip1), I haven't fully verified if Protocol Buffers works properly when Go code is compiled to Wasm.
-This is an area that needs further testing and validation.
-
-### Why replacing known types with custom ones?
-You might be aware that your generated code imports [github.com/runtime-radar/go-plugin/types/known][go-plugin-known], not [github.com/protocolbuffers/protobuf-go/types/known][protobuf-go-known] when you import types from `google/protobuf/xxx.proto` (a.k.a well-known types) in your proto file.
-As described above, `TinyGo` cannot compile `github.com/protocolbuffers/protobuf-go/types/known` since those types use reflection.
-`go-plugin` provides well-known types compatible with TinyGo and use them.
-With the release of Go 1.24, which [has improved Wasm support](https://go.dev/blog/wasmexport), these workarounds might no longer be necessary. However, I haven't fully verified this yet.
-
-### Why using `// go:plugin` for parameters rather than [protobuf extensions][protobuf-extensions]?
-An extension must be registered in [Protobuf Global Extension Registry][protobuf-registry] to issue a unique extension number.
-Even after that, users needs to download a proto file for the extension.
-It is inconvenient for users and the use case in `go-plugin` is simple enough, so I decided to use comments.
-
-### Why not supporting Go for plugins?
-Go doesn't support [WASI][wasi].
-You can see other reasons [here][wazero-go].
-We might be able to add support for Go as an experimental feature.
-
-### What about other languages?
-`go-plugin` currently supports Go plugins only, but theoretically, any language that can be compiled into Wasm can be supported.
-Welcome your contribution :)
-
-## TODO
-
-- Specification
-  - [x] Packages
-  - [x] Messages
-    - [x] Nested Types
-  - [x] Fields
-    - [x] Singular Message Fields  
-      - [x] double  
-      - [x] float  
-      - [x] int32  
-      - [x] int64  
-      - [x] uint32  
-      - [x] uint64  
-      - [x] sint32  
-      - [x] sint64  
-      - [x] fixed32  
-      - [x] fixed64  
-      - [x] sfixed32  
-      - [x] sfixed64  
-      - [x] bool  
-      - [x] string  
-      - [x] bytes  
-    - [x] Repeated Fields  
-    - [x] Map Fields  
-    - Oneof Fields (not planned)
-  - [x] Enumerations
-  - Extensions (not planned)
-  - [x] Services
-- [ ] Well-known types
-  - [x] Any (Some functions/methods are not yet implemented)
-  - [ ] Api
-  - [x] BoolValue
-  - [x] BytesValue
-  - [x] DoubleValue
-  - [x] Duration
-  - [x] Empty
-  - [x] Enum
-  - [x] EnumValue
-  - [x] Field
-  - [x] Field_Cardinality
-  - [x] Field_Kind
-  - [x] FieldMask
-  - [x] FloatValue
-  - [x] Int32Value
-  - [x] Int64Value
-  - [x] ListValue
-  - [ ] Method
-  - [ ] Mixin
-  - [x] NullValue
-  - [x] Option
-  - [x] SourceContext
-  - [x] StringValue
-  - [x] Struct
-  - [x] Syntax
-  - [x] Timestamp
-  - [x] Type
-  - [x] UInt32Value
-  - [x] UInt64Value
-  - [x] Value
-- [x] Generate codes
-  - [x] Structs without reflection
-  - [x] Marshaling/Unmarshaling
-  - [x] Host code calling plugins
-  - [x] Plugin code called by host
-  - [x] Interface version
-  - [x] Host functions
-
-
-[protobuf]: https://developers.google.com/protocol-buffers/docs/overview
-[protobuf-message]: https://developers.google.com/protocol-buffers/docs/proto3#simple
-[protobuf-service]: https://developers.google.com/protocol-buffers/docs/proto3#services
-[protobuf-spec]: https://developers.google.com/protocol-buffers/docs/proto3
-[protobuf-extensions]: https://developers.google.com/protocol-buffers/docs/proto#extensions
-[protobuf-registry]: https://github.com/protocolbuffers/protobuf/blob/main/docs/options.md
-
-[wazero]: https://github.com/tetratelabs/wazero
-[hashicorp-go-plugin]: https://github.com/hashicorp/go-plugin
-[protoc]: https://grpc.io/docs/protoc-installation/
-[vtprotobuf]: https://github.com/planetscale/vtprotobuf
-[plugin]: https://pkg.go.dev/plugin
-[wazero-go]: https://wazero.io/languages/go/
-
-[protobuf-go]: https://github.com/protocolbuffers/protobuf-go
-[protobuf-go-known]: https://github.com/protocolbuffers/protobuf-go/tree/master/types/known
-
-[go-installation]: https://go.dev/doc/install
-
-[hello-world]: https://github.com/runtime-radar/go-plugin/tree/1ebeeca373affc319802989c0fe6304f014861c4/examples/helloworld
-[go-plugin-known]: https://github.com/runtime-radar/go-plugin/tree/1ebeeca373affc319802989c0fe6304f014861c4/types/known
-
-[wasi]: https://github.com/WebAssembly/WASI
-[wasi_snapshot_preview1]: https://github.com/WebAssembly/WASI/blob/snapshot-01/phases/snapshot/docs.md
-
-[wasi-example]: https://github.com/runtime-radar/go-plugin/tree/main/examples/wasi
-[host-functions-example]: https://github.com/runtime-radar/go-plugin/tree/main/examples/host-functions
-
-[releases]: https://github.com/runtime-radar/go-plugin/releases
-
-[semver]: https://semver.org/
+Run `make protoc` to regenerate the repository's SDKs. Run `make test` to build the Wasm modules and run the short Go test suite.

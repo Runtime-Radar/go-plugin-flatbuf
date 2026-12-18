@@ -9,7 +9,7 @@ import (
 	"math"
 	"time"
 
-	"google.golang.org/protobuf/runtime/protoimpl"
+	"fmt"
 )
 
 // New constructs a new Duration from the provided time.Duration.
@@ -55,15 +55,15 @@ func (x *Duration) IsValid() bool {
 func (x *Duration) CheckValid() error {
 	switch x.check() {
 	case invalidNil:
-		return protoimpl.X.NewError("invalid nil Duration")
+		return fmt.Errorf("invalid nil Duration")
 	case invalidUnderflow:
-		return protoimpl.X.NewError("duration (%v) exceeds -10000 years", x)
+		return fmt.Errorf("duration (%v) exceeds -10000 years", x)
 	case invalidOverflow:
-		return protoimpl.X.NewError("duration (%v) exceeds +10000 years", x)
+		return fmt.Errorf("duration (%v) exceeds +10000 years", x)
 	case invalidNanosRange:
-		return protoimpl.X.NewError("duration (%v) has out-of-range nanos", x)
+		return fmt.Errorf("duration (%v) has out-of-range nanos", x)
 	case invalidNanosSign:
-		return protoimpl.X.NewError("duration (%v) has seconds and nanos with different signs", x)
+		return fmt.Errorf("duration (%v) has seconds and nanos with different signs", x)
 	default:
 		return nil
 	}

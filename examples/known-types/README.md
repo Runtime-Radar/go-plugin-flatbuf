@@ -22,17 +22,17 @@ message DiffRequest {
 Generate code.
 
 ```shell
-$ protoc --go-plugin_out=. --go-plugin_opt=paths=source_relative known/known.proto
+$ protoc --go-plugin-flatbuf_out=. --go-plugin-flatbuf_opt=paths=source_relative known/known.proto
 ```
 
-NOTE: The generated code imports packages under https://github.com/runtime-radar/go-plugin/tree/main/types/known.
+NOTE: The generated code imports packages under https://github.com/runtime-radar/go-plugin-flatbuf/tree/main/types/known.
 TinyGo cannot compile packages under https://github.com/protocolbuffers/protobuf-go/tree/master/types/known.
 
 ## Compile a plugin
-Use TinyGo to compile the plugin to Wasm.
+Use Go to compile the plugin to Wasm.
 
 ```shell
-$ tinygo build -o plugin/plugin.wasm -scheduler=none -target=wasi --no-debug plugin/plugin.go
+$ GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o plugin/plugin.wasm plugin/plugin.go
 ```
 
 ## Run

@@ -8,7 +8,7 @@ package timestamppb
 import (
 	"time"
 
-	"google.golang.org/protobuf/runtime/protoimpl"
+	"fmt"
 )
 
 // Now constructs a new Timestamp from the current time.
@@ -39,13 +39,13 @@ func (x *Timestamp) IsValid() bool {
 func (x *Timestamp) CheckValid() error {
 	switch x.check() {
 	case invalidNil:
-		return protoimpl.X.NewError("invalid nil Timestamp")
+		return fmt.Errorf("invalid nil Timestamp")
 	case invalidUnderflow:
-		return protoimpl.X.NewError("timestamp (%v) before 0001-01-01", x)
+		return fmt.Errorf("timestamp (%v) before 0001-01-01", x)
 	case invalidOverflow:
-		return protoimpl.X.NewError("timestamp (%v) after 9999-12-31", x)
+		return fmt.Errorf("timestamp (%v) after 9999-12-31", x)
 	case invalidNanos:
-		return protoimpl.X.NewError("timestamp (%v) has out-of-range nanos", x)
+		return fmt.Errorf("timestamp (%v) has out-of-range nanos", x)
 	default:
 		return nil
 	}

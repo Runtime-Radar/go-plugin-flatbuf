@@ -6,13 +6,13 @@ import (
 	"context"
 	"time"
 
-	"github.com/runtime-radar/go-plugin/tests/well-known/proto"
-	"github.com/runtime-radar/go-plugin/types/known/durationpb"
-	"github.com/runtime-radar/go-plugin/types/known/emptypb"
-	"github.com/runtime-radar/go-plugin/types/known/fieldmaskpb"
-	"github.com/runtime-radar/go-plugin/types/known/structpb"
-	"github.com/runtime-radar/go-plugin/types/known/timestamppb"
-	"github.com/runtime-radar/go-plugin/types/known/wrapperspb"
+	"github.com/runtime-radar/go-plugin-flatbuf/tests/well-known/proto"
+	"github.com/runtime-radar/go-plugin-flatbuf/types/known/durationpb"
+	"github.com/runtime-radar/go-plugin-flatbuf/types/known/emptypb"
+	"github.com/runtime-radar/go-plugin-flatbuf/types/known/fieldmaskpb"
+	"github.com/runtime-radar/go-plugin-flatbuf/types/known/structpb"
+	"github.com/runtime-radar/go-plugin-flatbuf/types/known/timestamppb"
+	"github.com/runtime-radar/go-plugin-flatbuf/types/known/wrapperspb"
 )
 
 // main is required for Go to compile to Wasm.

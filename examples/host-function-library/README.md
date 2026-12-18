@@ -20,7 +20,7 @@ It represents the service is for host functions.
 Then, generate source code for `json-parser` module hosts functions.
 
 ```shell
-$ protoc --go-plugin_out=. --go-plugin_opt=paths=source_relative library/json-parser/export/library.proto 
+$ protoc --go-plugin-flatbuf_out=. --go-plugin-flatbuf_opt=paths=source_relative library/json-parser/export/library.proto
 ```
 
 ## Implement `json-parser` module host functions
@@ -54,7 +54,7 @@ func (ParserLibraryImpl) ParseJson(_ context.Context, request *export.ParseJsonR
 Then, generate source code stubs for the base plugin.
 
 ```shell
-$ protoc --go-plugin_out=. --go-plugin_opt=paths=source_relative proto/greer.proto 
+$ protoc --go-plugin-flatbuf_out=. --go-plugin-flatbuf_opt=paths=source_relative proto/greet.proto
 ```
 
 Register exported hosts functions module int while providing new WazeroRuntime in the `proto.NewGreeterPlugin()`.
@@ -89,7 +89,7 @@ if err != nil {
 Use Go to compile the plugin to Wasm.
 
 ```shell
-$ go generate main.go
+$ GOOS=wasip1 GOARCH=wasm go generate main.go
 ```
 
 ## Run
